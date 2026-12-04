@@ -4,8 +4,10 @@ Unit Tests for LiemWhisper Web Annotation Studio
 Tests endpoints, taxonomy serving, record retrieval, and save persistence.
 """
 
+import atexit
 import os
 import sys
+import tempfile
 import pytest
 from fastapi.testclient import TestClient
 
@@ -13,6 +15,14 @@ current_dir = os.path.dirname(os.path.abspath(__file__))
 src_dir = os.path.abspath(os.path.join(current_dir, "..", "src", "liemwhisper"))
 if src_dir not in sys.path:
     sys.path.insert(0, src_dir)
+
+_TEST_AL_DIR = tempfile.TemporaryDirectory(prefix="liemwhisper_test_al_")
+atexit.register(_TEST_AL_DIR.cleanup)
+os.environ.setdefault("LIEM_ACTIVE_LEARNING_DB", os.path.join(_TEST_AL_DIR.name, "liem_active_learning.db"))
+os.environ.setdefault(
+    "LIEM_ACTIVE_LEARNING_JSONL",
+    os.path.join(_TEST_AL_DIR.name, "verified_active_learning_samples.jsonl"),
+)
 
 from annotation_app import app
 

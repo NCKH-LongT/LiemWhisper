@@ -62,6 +62,12 @@ from baselines import TaxonomyManager
 from candidate_ranking import ProposedSystemP, AcousticTeacherForcingScorer
 from neural_corrector import NeuralErrorCorrector
 from retro_page import get_retro_html
+try:
+    from .async_worker import AsyncInferenceQueue
+    from .active_learning import ActiveLearningQueue
+except (ImportError, ValueError):
+    from async_worker import AsyncInferenceQueue
+    from active_learning import ActiveLearningQueue
 
 neural_corrector_instance = None
 def get_neural_corrector():
@@ -118,22 +124,45 @@ WAV_DIR = os.path.join(DATA_DIR, "wav_16k")
 GOLD_CSV = os.path.join(DATA_DIR, "gold_with_asr_v1.csv")
 PRED_CSV = os.path.join(DATA_DIR, "benchmark_results", "predictions_system_p_test.csv")
 
-# Initialize models
+# Initialize models using ONE shared WhisperModel singleton to avoid double VRAM/RAM usage
 print("Initializing LiemWhisper Web Demo Engine...")
 tax = TaxonomyManager(TAXONOMY_PATH)
 
+WHISPER_MODEL_SIZE = os.getenv("WHISPER_MODEL_SIZE", "small")
+whisper_asr_model = None
+whisper_device_info = {"device": "unloaded", "compute_type": "unloaded", "model_size": WHISPER_MODEL_SIZE}
+
+
+def get_asr_model():
+    global whisper_asr_model, whisper_device_info
+    if whisper_asr_model is None:
+        from faster_whisper import WhisperModel
+        try:
+            whisper_asr_model = WhisperModel(WHISPER_MODEL_SIZE, device="cuda", compute_type="float16")
+            whisper_device_info = {"device": "cuda", "compute_type": "float16", "model_size": WHISPER_MODEL_SIZE}
+        except Exception as e:
+            print(f"CUDA loading note: {e}. Falling back to CPU int8...")
+            whisper_asr_model = WhisperModel(WHISPER_MODEL_SIZE, device="cpu", compute_type="int8")
+            whisper_device_info = {"device": "cpu", "compute_type": "int8", "model_size": WHISPER_MODEL_SIZE}
+    return whisper_asr_model
+
+
 acoustic_scorer = None
-try:
-    print("Loading Whisper Small GPU Decoder...")
-    acoustic_scorer = AcousticTeacherForcingScorer(model_size="small", device="cuda", compute_type="float16")
-    acoustic_scorer.load_model()
-    print("Acoustic Scorer loaded on CUDA.")
-except Exception as e:
-    print(f"CUDA loading note: {e}. Falling back to CPU...")
+SKIP_WHISPER_INIT = os.getenv("LIEM_SKIP_WHISPER_INIT", "").strip().lower() in ("1", "true", "yes")
+if SKIP_WHISPER_INIT:
+    whisper_device_info = {"device": "skipped", "compute_type": "skipped", "model_size": WHISPER_MODEL_SIZE}
+else:
     try:
-        acoustic_scorer = AcousticTeacherForcingScorer(model_size="small", device="cpu", compute_type="int8")
+        print(f"Loading shared Whisper ({WHISPER_MODEL_SIZE}) instance for ASR + Acoustic Teacher-Forcing...")
+        shared_whisper = get_asr_model()
+        acoustic_scorer = AcousticTeacherForcingScorer(
+            model_size=WHISPER_MODEL_SIZE,
+            whisper_model=shared_whisper,
+        )
         acoustic_scorer.load_model()
-    except Exception:
+        print(f"Shared Whisper + Acoustic Scorer ready ({whisper_device_info}).")
+    except Exception as e:
+        print(f"Whisper initialization warning: {e}")
         acoustic_scorer = None
 
 system_p = ProposedSystemP(
@@ -147,43 +176,43 @@ system_p = ProposedSystemP(
     enable_gate=True
 )
 
-whisper_asr_model = None
+ACTIVE_LEARNING_DB = os.getenv("LIEM_ACTIVE_LEARNING_DB", os.path.join(DATA_DIR, "liem_active_learning.db"))
+ACTIVE_LEARNING_JSONL = os.getenv("LIEM_ACTIVE_LEARNING_JSONL", os.path.join(DATA_DIR, "verified_active_learning_samples.jsonl"))
+JOBS_DB = os.getenv("LIEM_JOBS_DB", os.path.join(DATA_DIR, "liem_jobs.db"))
 
-def get_asr_model():
-    global whisper_asr_model
-    if whisper_asr_model is None:
-        from faster_whisper import WhisperModel
-        try:
-            whisper_asr_model = WhisperModel("small", device="cuda", compute_type="float16")
-        except Exception:
-            whisper_asr_model = WhisperModel("small", device="cpu", compute_type="int8")
-    return whisper_asr_model
-
-app = FastAPI(title="LiemWhisper Interactive Studio")
-
-if os.path.exists(WAV_DIR):
-    app.mount("/audio", StaticFiles(directory=WAV_DIR), name="audio")
-
-USER_RECORDINGS_DIR = r"C:\Users\ACER\Documents\Sound Recordings"
-if os.path.exists(USER_RECORDINGS_DIR):
-    app.mount("/user_audio", StaticFiles(directory=USER_RECORDINGS_DIR), name="user_audio")
+active_learning_queue = ActiveLearningQueue(ACTIVE_LEARNING_DB, ACTIVE_LEARNING_JSONL)
 
 
-class TextRequest(BaseModel):
-    text: str
-    engine: Optional[str] = "proposal"
+def _safe_enqueue_active_learning(
+    original_text: str,
+    revised_text: str,
+    raw_res: Optional[Dict[str, Any]],
+    source: str,
+) -> int:
+    if not raw_res:
+        return 0
+    try:
+        return active_learning_queue.enqueue_from_result(
+            {
+                "original_transcript": original_text,
+                "revised_transcript": revised_text,
+                "all_evaluated_spans": raw_res.get("all_evaluated_spans", []),
+            },
+            source=source,
+        )
+    except Exception:
+        return 0
 
 
-@app.post("/api/process_text")
-async def process_text_endpoint(req: TextRequest):
+def _execute_text_inference(text: str, engine: str = "proposal", source: str = "web_demo") -> Dict[str, Any]:
     t0 = time.time()
-    if req.engine == "neural":
+    if engine == "neural":
         corrector = get_neural_corrector()
-        res_n = corrector.correct(req.text)
+        res_n = corrector.correct(text)
         dt = (time.time() - t0) * 1000.0
         return {
             "engine": "neural",
-            "original_transcript": req.text,
+            "original_transcript": text,
             "revised_transcript": res_n["corrected"],
             "accepted_changes": [
                 {
@@ -191,49 +220,40 @@ async def process_text_endpoint(req: TextRequest):
                     "replacement": res_n["corrected"],
                     "category": "Deep Learning Seq2Seq",
                     "method": "T5 + LoRA (Zero-Dictionary)",
-                    "score": 0.99
+                    "score": 0.99,
                 }
             ],
             "predicted_terms": [],
-            "latency_ms": round(dt, 1)
+            "latency_ms": round(dt, 1),
         }
 
-    res = system_p.process_utterance(req.text, audio_path=None, return_timing=True)
+    res = system_p.process_utterance(text, audio_path=None, return_timing=True)
     dt = (time.time() - t0) * 1000.0
+    _safe_enqueue_active_learning(text, res["revised_transcript"], res, source=source)
     return {
         "engine": "proposal",
-        "raw_asr": req.text,
-        "raw_asr_transcript": req.text,
-        "original_transcript": req.text,
+        "raw_asr": text,
+        "raw_asr_transcript": text,
+        "original_transcript": text,
         "revised_text": res["revised_transcript"],
         "revised_transcript": res["revised_transcript"],
         "accepted_changes": res["accepted_changes"],
         "predicted_terms": [{"term": t.term, "category": t.category} for t in res["predicted_terms"]],
-        "latency_ms": round(dt, 1)
+        "latency_ms": round(dt, 1),
     }
 
 
-@app.post("/api/process_audio")
-async def process_audio_endpoint(file: UploadFile = File(...), engine: str = Form("proposal")):
-    ext = os.path.splitext(file.filename)[1] or ".wav"
-    raw_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext).name
+def _execute_audio_inference(raw_audio_path: str, engine: str = "proposal", source: str = "web_demo") -> Dict[str, Any]:
     clean_wav = tempfile.NamedTemporaryFile(delete=False, suffix=".wav").name
-
     try:
-        content = await file.read()
-        with open(raw_tmp, "wb") as f:
-            f.write(content)
-
-        # 1. Normalize audio cleanly to 16kHz mono WAV to prevent WebM/Opus frame drops
         try:
-            normalize_audio_to_wav16k(raw_tmp, clean_wav)
+            normalize_audio_to_wav16k(raw_audio_path, clean_wav)
             active_audio_path = clean_wav
         except Exception as conv_err:
             print(f"Audio normalization warning: {conv_err}. Using raw upload.")
-            active_audio_path = raw_tmp
+            active_audio_path = raw_audio_path
 
         t0 = time.time()
-        # 2. Transcribe with Whisper Small with contextual prompt & VAD
         asr_m = get_asr_model()
         initial_prompt = (
             "Kiểm thử phần mềm, QA testing, ISTQB, Caching, Memory Leak, "
@@ -245,12 +265,11 @@ async def process_audio_endpoint(file: UploadFile = File(...), engine: str = For
             language="vi",
             beam_size=5,
             vad_filter=False,
-            initial_prompt=initial_prompt
+            initial_prompt=initial_prompt,
         )
         raw_asr = " ".join([seg.text for seg in segments]).strip()
         dt_asr = (time.time() - t0) * 1000.0
 
-        # 3. Audio-Text Contrastive FAISS Retrieval
         c_preds = None
         try:
             c_engine = get_contrastive_engine()
@@ -259,7 +278,7 @@ async def process_audio_endpoint(file: UploadFile = File(...), engine: str = For
                 if c_res:
                     c_preds = {
                         "top_all": c_res["top_candidates_all"],
-                        "top_unseen": c_res["top_candidates_unseen"]
+                        "top_unseen": c_res["top_candidates_unseen"],
                     }
         except Exception as e_c:
             print(f"Contrastive prediction note: {e_c}")
@@ -279,21 +298,20 @@ async def process_audio_endpoint(file: UploadFile = File(...), engine: str = For
                         "replacement": res_n["corrected"],
                         "category": "Deep Learning Seq2Seq",
                         "method": "T5 + LoRA (Zero-Dictionary)",
-                        "score": 0.99
+                        "score": 0.99,
                     }
                 ],
                 "predicted_terms": [],
                 "contrastive_retrieval": c_preds,
                 "asr_latency_ms": round(dt_asr, 1),
                 "liem_latency_ms": round(dt_n, 1),
-                "total_latency_ms": round(dt_asr + dt_n, 1)
+                "total_latency_ms": round(dt_asr + dt_n, 1),
             }
 
-        # 4. LiemWhisper ranking (Method P)
         t0_p = time.time()
         res = system_p.process_utterance(raw_asr, audio_path=active_audio_path, return_timing=True)
         dt_p = (time.time() - t0_p) * 1000.0
-
+        _safe_enqueue_active_learning(raw_asr, res["revised_transcript"], res, source=source)
         return {
             "engine": "proposal",
             "raw_asr": raw_asr,
@@ -306,15 +324,109 @@ async def process_audio_endpoint(file: UploadFile = File(...), engine: str = For
             "latency_ms": round(dt_asr + dt_p, 1),
             "asr_latency_ms": round(dt_asr, 1),
             "liem_latency_ms": round(dt_p, 1),
-            "total_latency_ms": round(dt_asr + dt_p, 1)
+            "total_latency_ms": round(dt_asr + dt_p, 1),
         }
     finally:
-        for p in [raw_tmp, clean_wav]:
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
+        if os.path.exists(clean_wav):
+            try:
+                os.remove(clean_wav)
+            except Exception:
+                pass
+
+
+job_queue = AsyncInferenceQueue(
+    db_path=JOBS_DB,
+    text_handler=lambda txt, eng: _execute_text_inference(txt, eng, source="async_text"),
+    audio_handler=lambda path, eng: _execute_audio_inference(path, eng, source="async_audio"),
+)
+
+app = FastAPI(title="LiemWhisper Interactive Studio")
+
+if os.path.exists(WAV_DIR):
+    app.mount("/audio", StaticFiles(directory=WAV_DIR), name="audio")
+
+USER_RECORDINGS_DIR = os.getenv("LIEM_USER_RECORDINGS_DIR", "").strip()
+if USER_RECORDINGS_DIR and os.path.exists(USER_RECORDINGS_DIR):
+    app.mount("/user_audio", StaticFiles(directory=USER_RECORDINGS_DIR), name="user_audio")
+
+
+@app.get("/api/health")
+async def health_check():
+    return {
+        "status": "ok",
+        "shared_whisper": whisper_device_info,
+        "acoustic_scorer_enabled": acoustic_scorer is not None,
+        "taxonomy_categories": len(tax.categories),
+        "taxonomy_terms": len(tax.canonical_terms),
+    }
+
+
+class TextRequest(BaseModel):
+    text: str
+    engine: Optional[str] = "proposal"
+
+
+@app.post("/api/process_text")
+async def process_text_endpoint(req: TextRequest):
+    return _execute_text_inference(req.text, req.engine or "proposal", source="web_demo")
+
+
+@app.post("/api/process_audio")
+async def process_audio_endpoint(file: UploadFile = File(...), engine: str = Form("proposal")):
+    ext = os.path.splitext(file.filename or "")[1] or ".wav"
+    raw_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext).name
+    try:
+        content = await file.read()
+        with open(raw_tmp, "wb") as f:
+            f.write(content)
+        return _execute_audio_inference(raw_tmp, engine, source="web_demo")
+    finally:
+        if os.path.exists(raw_tmp):
+            try:
+                os.remove(raw_tmp)
+            except Exception:
+                pass
+
+
+@app.post("/api/v2/jobs/text", status_code=202)
+async def submit_text_job_v2(req: TextRequest):
+    job_id = job_queue.submit_text_job(req.text, engine=req.engine or "proposal")
+    return JSONResponse(
+        status_code=202,
+        content={"job_id": job_id, "status": "pending", "poll_url": f"/api/v2/jobs/{job_id}"},
+    )
+
+
+@app.post("/api/v2/jobs/audio", status_code=202)
+async def submit_audio_job_v2(file: UploadFile = File(...), engine: str = Form("proposal")):
+    ext = os.path.splitext(file.filename or "")[1] or ".wav"
+    raw_tmp = tempfile.NamedTemporaryFile(delete=False, suffix=ext).name
+    content = await file.read()
+    with open(raw_tmp, "wb") as f:
+        f.write(content)
+    job_id = job_queue.submit_audio_job(
+        raw_tmp,
+        engine=engine,
+        cleanup_paths=[raw_tmp],
+        delete_audio_after=True,
+    )
+    return JSONResponse(
+        status_code=202,
+        content={"job_id": job_id, "status": "pending", "poll_url": f"/api/v2/jobs/{job_id}"},
+    )
+
+
+@app.get("/api/v2/jobs")
+async def list_jobs_v2(limit: int = 50, status: Optional[str] = None):
+    return {"jobs": job_queue.list_jobs(limit=limit, status=status)}
+
+
+@app.get("/api/v2/jobs/{job_id}")
+async def get_job_v2(job_id: str):
+    job = job_queue.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found")
+    return job
 
 
 @app.post("/api/contrastive_search")

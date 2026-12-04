@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import time
 import uuid
 import zipfile
@@ -24,10 +25,13 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException,
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 
 from app.database import db, get_data_root, init_db
 
 from app.auth import (
+    DISALLOWED_DEFAULTS,
+    MIN_SECRET_LENGTH,
     add_admin_email,
     admin_login,
     create_admin_session,
@@ -53,9 +57,21 @@ from app.turnstile import verify_turnstile
 ROOT = get_data_root()
 STORAGE = os.getenv("STORAGE_BACKEND", "local")
 MAX_BYTES = int(os.getenv("MAX_AUDIO_BYTES", "15000000"))  # 15MB limit
-ADMIN_KEY = os.getenv("ADMIN_API_KEY", "liemwhisper-admin-secret-2026")
-GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
-ORIGINS_ENV = os.getenv("WEB_PUBLIC_URL", "*")
+_raw_admin_key = os.getenv("ADMIN_API_KEY", "").strip()
+if (
+    not _raw_admin_key
+    or _raw_admin_key.lower() in DISALLOWED_DEFAULTS
+    or len(_raw_admin_key) < MIN_SECRET_LENGTH
+):
+    ADMIN_KEY = secrets.token_urlsafe(32)
+    print(
+        "[SECURITY WARNING] ADMIN_API_KEY missing, weak (<16 chars), or disallowed default. "
+        "Generated ephemeral session-only admin secret for this process."
+    )
+else:
+    ADMIN_KEY = _raw_admin_key
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "").strip()
+ORIGINS_ENV = os.getenv("WEB_PUBLIC_URL", "").strip()
 configured_origins = [o.strip() for o in ORIGINS_ENV.split(",") if o.strip()]
 COMMON_ORIGINS = [
     "http://localhost:3000",
@@ -66,6 +82,7 @@ COMMON_ORIGINS = [
     "https://liem-whisper.vercel.app",
 ]
 ALLOWED_ORIGINS = list(dict.fromkeys(configured_origins + COMMON_ORIGINS)) if "*" not in configured_origins else ["*"]
+ALLOWED_ORIGIN_REGEX = os.getenv("ALLOWED_ORIGIN_REGEX", "").strip() or r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
 
 AUDIO_DIR = ROOT / "audio"
 AUDIO_DIR.mkdir(parents=True, exist_ok=True)
@@ -144,7 +161,7 @@ app = FastAPI(title="LiemWhisper Collection API", version="1.0.0", lifespan=life
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS if "*" not in ALLOWED_ORIGINS else ["*"],
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$|^https://[a-zA-Z0-9_.-]+\.vercel\.app$",
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_credentials=True if "*" not in ALLOWED_ORIGINS else False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -161,7 +178,12 @@ def admin(x_admin_key: str | None = None, key: str | None = None):
         return
     except HTTPException:
         pass
-    if ADMIN_KEY and secrets.compare_digest(ADMIN_KEY, supplied):
+    if (
+        ADMIN_KEY
+        and len(ADMIN_KEY.strip()) >= MIN_SECRET_LENGTH
+        and ADMIN_KEY.strip().lower() not in DISALLOWED_DEFAULTS
+        and secrets.compare_digest(ADMIN_KEY, supplied)
+    ):
         return
     raise HTTPException(403, "Admin credential required")
 
@@ -297,8 +319,37 @@ def extract_student_code(email: str) -> str:
     return ""
 
 
+def _require_google_client_id() -> str:
+    """Return configured Google OAuth Client ID or fail closed with HTTP 503."""
+    client_id = (GOOGLE_CLIENT_ID or "").strip()
+    if not client_id:
+        raise HTTPException(503, "Google OAuth Client ID is not configured on the server.")
+    return client_id
+
+
+def _validate_google_payload(payload: dict) -> dict:
+    """Enforce issuer/audience/email checks on verified Google ID token payloads."""
+    expected_client_id = _require_google_client_id()
+    if not isinstance(payload, dict):
+        raise HTTPException(401, "Google token payload không hợp lệ")
+    if "error" in payload or "error_description" in payload:
+        raise HTTPException(401, f"Google token không hợp lệ: {payload.get('error_description')}")
+    if not payload.get("email"):
+        raise HTTPException(400, "Tài khoản Google không có email")
+    email_verified = payload.get("email_verified")
+    if email_verified is False or (isinstance(email_verified, str) and email_verified.strip().lower() == "false"):
+        raise HTTPException(401, "Email Google chưa được xác minh")
+    iss = payload.get("iss")
+    if iss is not None and iss not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(401, "Google token issuer mismatch.")
+    if payload.get("aud") != expected_client_id:
+        raise HTTPException(401, "Google token audience mismatch (invalid Client ID).")
+    return payload
+
+
 def verify_google_id_token(credential: str) -> dict:
-    """Verify Google OAuth2 ID token using Google tokeninfo with urllib and fallbacks."""
+    """Verify Google OAuth2 ID token using Google tokeninfo with mandatory audience validation."""
+    expected_client_id = _require_google_client_id()
     if not credential or not isinstance(credential, str):
         raise HTTPException(400, "Mã xác thực Google không hợp lệ")
 
@@ -309,11 +360,7 @@ def verify_google_id_token(credential: str) -> dict:
         with urllib.request.urlopen(req, timeout=10) as response:
             if response.status == 200:
                 payload = json.loads(response.read().decode("utf-8"))
-                if "error" in payload or "error_description" in payload:
-                    raise HTTPException(401, f"Google token không hợp lệ: {payload.get('error_description')}")
-                if not payload.get("email"):
-                    raise HTTPException(400, "Tài khoản Google không có email")
-                return payload
+                return _validate_google_payload(payload)
     except HTTPException:
         raise
     except Exception:
@@ -328,11 +375,7 @@ def verify_google_id_token(credential: str) -> dict:
             )
             if resp.status_code == 200:
                 payload = resp.json()
-                if "error" in payload or "error_description" in payload:
-                    raise HTTPException(401, f"Google token không hợp lệ: {payload.get('error_description')}")
-                if not payload.get("email"):
-                    raise HTTPException(400, "Tài khoản Google không có email")
-                return payload
+                return _validate_google_payload(payload)
         except HTTPException:
             raise
         except Exception:
@@ -342,7 +385,14 @@ def verify_google_id_token(credential: str) -> dict:
     try:
         from google.oauth2 import id_token
         from google.auth.transport import requests as google_requests
-        return id_token.verify_oauth2_token(credential, google_requests.Request())
+        payload = id_token.verify_oauth2_token(
+            credential,
+            google_requests.Request(),
+            audience=expected_client_id,
+        )
+        return _validate_google_payload(payload)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(401, f"Không thể xác minh token Google: {exc}")
 
@@ -362,14 +412,7 @@ def auth_admin_login(data: AdminLoginInput):
             "message": "Đăng nhập quản trị thành công."
         }
     except ValueError:
-        if ADMIN_KEY and secrets.compare_digest(ADMIN_KEY, k):
-            return {
-                "success": True,
-                "role": "admin",
-                "token": ADMIN_KEY,
-                "message": "Đăng nhập quản trị thành công."
-            }
-        raise HTTPException(401, "Mật khẩu quản trị (Admin Key) không chính xác.")
+        raise HTTPException(500, "Admin authentication secret is misconfigured on the server.")
 
 @app.post("/api/v1/auth/admin-logout")
 def auth_admin_logout(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
@@ -1169,7 +1212,7 @@ def participant_audio_stream(
 
         if STORAGE == "local":
             path = Path(r["storage_key"]).resolve()
-            if not path.is_file():
+            if not path.is_file() or not path.is_relative_to(AUDIO_DIR.resolve()):
                 raise HTTPException(404, "Audio file missing")
             return FileResponse(
                 path,
@@ -1390,7 +1433,7 @@ def admin_stats(x_admin_key: str | None = Header(None), key: str | None = Query(
 # ----------------- Export Dataset Manifest & ZIP -----------------
 
 def get_approved_dataset_rows():
-    """Returns approved recordings. In sql_drive mode, restricts export strictly to verified synced files."""
+    """Return strictly approved recordings. In sql_drive mode, restricts export to verified synced files."""
     with db() as c:
         return c.execute("""
             SELECT r.id as recording_id, r.participant_id, part.participant_code,
@@ -1406,121 +1449,145 @@ def get_approved_dataset_rows():
             JOIN prompts p ON p.id = r.prompt_id
             JOIN courses c ON c.id = p.course_id
             JOIN participants part ON part.id = r.participant_id
-            WHERE r.status != 'rejected'
+            WHERE r.status = 'approved'
               AND (? != 'sql_drive' OR r.drive_sync_status = 'synced')
             ORDER BY r.created_at ASC
         """, (STORAGE,)).fetchall()
 
-@app.get("/api/v1/admin/export/manifest.json")
-def export_manifest_json(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
-    admin(x_admin_key, key)
-    rows = get_approved_dataset_rows()
-    output = []
-    for r in rows:
-        item = dict(r)
-        item.pop("storage_key", None)
-        item["audio_file"] = f"{item['recording_id']}.{item['format']}"
-        try:
-            item["target_terms"] = json.loads(item["target_terms"]) if item["target_terms"] else []
-        except Exception:
-            item["target_terms"] = []
-        try:
-            item["survey"] = json.loads(item["survey"]) if item["survey"] else {}
-        except Exception:
-            item["survey"] = {}
-        output.append(item)
-    return output
+_PII_SURVEY_KEYS = frozenset({
+    "client_ip",
+    "user_agent",
+    "email",
+    "name",
+    "student_id",
+    "participant_code",
+    "class_name",
+    "referring_lecturer",
+    "birth_year",
+    "google_id",
+})
+_EXPORT_PSEUDONYM_SALT = os.getenv("EXPORT_PSEUDONYM_SALT", "liemwhisper-export-v1")
 
-@app.get("/api/v1/admin/export/manifest.csv")
-def export_manifest_csv(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
-    admin(x_admin_key, key)
-    rows = get_approved_dataset_rows()
+
+def pseudonymize_speaker_id(participant_id: str, participant_code: str | None = None) -> str:
+    """Return a deterministic pseudonymous speaker_id (SPK_<sha256[:10]>) without leaking raw MSSV."""
+    identity = (participant_id or "").strip() or (participant_code or "").strip()
+    digest = hashlib.sha256(f"{_EXPORT_PSEUDONYM_SALT}:{identity}".encode("utf-8")).hexdigest()[:10]
+    return f"SPK_{digest}"
+
+
+def anonymize_survey_for_export(survey: dict) -> dict:
+    """Scrub personally identifying metadata and quasi-identifiers from exported research manifests."""
+    if not isinstance(survey, dict):
+        return {}
+    return {k: v for k, v in survey.items() if str(k).strip().lower() not in _PII_SURVEY_KEYS}
+
+
+def _build_export_manifest_item(row, audio_prefix: str = "") -> dict:
+    """Convert an approved recording row into a pseudonymized manifest entry."""
+    item = dict(row)
+    speaker_id = pseudonymize_speaker_id(
+        item.pop("participant_id", ""),
+        item.pop("participant_code", ""),
+    )
+    item.pop("storage_key", None)
+    item.pop("drive_file_id", None)
+    item["speaker_id"] = speaker_id
+    item["audio_file"] = f"{audio_prefix}{item['recording_id']}.{item['format']}"
+    try:
+        item["target_terms"] = json.loads(item["target_terms"]) if item["target_terms"] else []
+    except Exception:
+        item["target_terms"] = []
+    try:
+        raw_survey = json.loads(item["survey"]) if item["survey"] else {}
+        item["survey"] = anonymize_survey_for_export(raw_survey)
+    except Exception:
+        item["survey"] = {}
+    return item
+
+
+def _build_export_manifest_csv(rows, audio_prefix: str = "") -> str:
+    """Serialize approved dataset rows into pseudonymized CSV manifest text."""
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow([
-        "recording_id", "participant_code", "course_title", "prompt_text",
+        "recording_id", "speaker_id", "course_title", "prompt_text",
         "verbatim_transcript", "target_terms", "duration_seconds", "audio_file", "sha256"
     ])
     for r in rows:
+        speaker_id = pseudonymize_speaker_id(r["participant_id"], r["participant_code"])
         writer.writerow([
             r["recording_id"],
-            r["participant_code"],
+            speaker_id,
             r["course_title"],
             r["prompt_text"],
             r["verbatim_transcript"] or r["prompt_text"],
             r["target_terms"],
             r["duration_seconds"],
-            f"{r['recording_id']}.{r['format']}",
+            f"{audio_prefix}{r['recording_id']}.{r['format']}",
             r["sha256"]
         ])
+    return buf.getvalue()
+
+
+@app.get("/api/v1/admin/export/manifest.json")
+def export_manifest_json(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
+    admin(x_admin_key, key)
+    rows = get_approved_dataset_rows()
+    return [_build_export_manifest_item(r) for r in rows]
+
+
+@app.get("/api/v1/admin/export/manifest.csv")
+def export_manifest_csv(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
+    admin(x_admin_key, key)
+    rows = get_approved_dataset_rows()
     return Response(
-        content=buf.getvalue(),
+        content=_build_export_manifest_csv(rows),
         media_type="text/csv",
         headers={"Content-Disposition": 'attachment; filename="liemwhisper_manifest.csv"'}
     )
+
 
 @app.get("/api/v1/admin/export/archive.zip")
 def export_archive_zip(x_admin_key: str | None = Header(None), key: str | None = Query(None)):
     admin(x_admin_key, key)
     rows = get_approved_dataset_rows()
-    zip_buffer = io.BytesIO()
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+    tmp_path = tmp.name
+    tmp.close()
 
-    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        manifest_items = []
-        for r in rows:
-            item = dict(r)
-            item.pop("storage_key", None)
-            item["audio_file"] = f"audio/{item['recording_id']}.{item['format']}"
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            manifest_items = [_build_export_manifest_item(r, audio_prefix="audio/") for r in rows]
+            zf.writestr("manifest.json", json.dumps(manifest_items, ensure_ascii=False, indent=2))
+            zf.writestr("manifest.csv", _build_export_manifest_csv(rows, audio_prefix="audio/"))
+
+            with db() as c:
+                for r in rows:
+                    rec_id = r["recording_id"]
+                    fmt = r["format"]
+                    if STORAGE == "local":
+                        storage_key = r["storage_key"]
+                        if storage_key:
+                            p = Path(storage_key).resolve()
+                            if p.is_file() and p.is_relative_to(AUDIO_DIR.resolve()):
+                                zf.write(p, arcname=f"audio/{rec_id}.{fmt}")
+                    elif STORAGE in ("sql", "sql_drive"):
+                        audio_row = c.execute("SELECT body FROM recording_audio WHERE recording_id=?", (rec_id,)).fetchone()
+                        if not audio_row or audio_row[0] is None:
+                            raise HTTPException(500, f"Audio data missing in database for recording {rec_id}")
+                        zf.writestr(f"audio/{rec_id}.{fmt}", bytes(audio_row[0]))
+    except Exception:
+        if os.path.exists(tmp_path):
             try:
-                item["target_terms"] = json.loads(item["target_terms"]) if item["target_terms"] else []
+                os.unlink(tmp_path)
             except Exception:
-                item["target_terms"] = []
-            try:
-                item["survey"] = json.loads(item["survey"]) if item["survey"] else {}
-            except Exception:
-                item["survey"] = {}
-            manifest_items.append(item)
-        zf.writestr("manifest.json", json.dumps(manifest_items, ensure_ascii=False, indent=2))
+                pass
+        raise
 
-        csv_buf = io.StringIO()
-        writer = csv.writer(csv_buf)
-        writer.writerow([
-            "recording_id", "participant_code", "course_title", "prompt_text",
-            "verbatim_transcript", "target_terms", "duration_seconds", "audio_file", "sha256"
-        ])
-        for r in rows:
-            writer.writerow([
-                r["recording_id"],
-                r["participant_code"],
-                r["course_title"],
-                r["prompt_text"],
-                r["verbatim_transcript"] or r["prompt_text"],
-                r["target_terms"],
-                r["duration_seconds"],
-                f"audio/{r['recording_id']}.{r['format']}",
-                r["sha256"]
-            ])
-        zf.writestr("manifest.csv", csv_buf.getvalue())
-
-        with db() as c:
-            for r in rows:
-                rec_id = r["recording_id"]
-                fmt = r["format"]
-                if STORAGE == "local":
-                    storage_key = r["storage_key"]
-                    if storage_key:
-                        p = Path(storage_key)
-                        if p.is_file():
-                            zf.write(p, arcname=f"audio/{rec_id}.{fmt}")
-                elif STORAGE in ("sql", "sql_drive"):
-                    audio_row = c.execute("SELECT body FROM recording_audio WHERE recording_id=?", (rec_id,)).fetchone()
-                    if not audio_row or audio_row[0] is None:
-                        raise HTTPException(500, f"Audio data missing in database for recording {rec_id}")
-                    zf.writestr(f"audio/{rec_id}.{fmt}", bytes(audio_row[0]))
-
-    zip_buffer.seek(0)
-    return Response(
-        content=zip_buffer.getvalue(),
+    return FileResponse(
+        tmp_path,
         media_type="application/zip",
-        headers={"Content-Disposition": 'attachment; filename="liemwhisper_approved_dataset.zip"'}
+        filename="liemwhisper_approved_dataset.zip",
+        background=BackgroundTask(os.unlink, tmp_path),
     )

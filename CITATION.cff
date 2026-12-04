@@ -1,0 +1,37 @@
+cff-version: 1.2.0
+title: "LiemWhisper: Phonetic-Aware Cross-Modal Contrastive Learning and Selective Gating for Vietnamese-English Spoken Technical Terminology"
+message: "If you use LiemWhisper or its research artifacts, please cite this repository using the metadata below."
+type: software
+authors:
+  - family-names: "Le"
+    given-names: "Quoc Khanh"
+    affiliation: "Department of Software Engineering, FPT University, Ho Chi Minh City, Vietnam"
+  - family-names: "Le"
+    given-names: "Quoc Khoa"
+    affiliation: "Department of Software Engineering, FPT University, Ho Chi Minh City, Vietnam"
+  - family-names: "Dinh"
+    given-names: "Khanh Thanh Trung"
+    affiliation: "Department of Software Engineering, FPT University, Ho Chi Minh City, Vietnam"
+  - family-names: "Nguyen"
+    given-names: "Trung Nghia"
+    affiliation: "Department of Software Engineering, FPT University, Ho Chi Minh City, Vietnam"
+  - family-names: "Truong"
+    given-names: "Long"
+    affiliation: "Department of Information Technology, FPT University, Ho Chi Minh City, Vietnam"
+repository-code: "https://github.com/NCKH-LongT/LiemWhisper"
+license: "Apache-2.0"
+date-released: "2026-11-25"
+keywords:
+  - automatic speech recognition
+  - code-switching
+  - Vietnamese-English speech
+  - contrastive learning
+  - grapheme-to-phoneme alignment
+  - contextual biasing
+  - software testing terminology
+abstract: >-
+  LiemWhisper is a decoupled terminology retrieval, phonetic alignment, and
+  selective decision-gating framework for Vietnamese-English code-switched
+  technical speech, combining a frozen foundation ASR backbone, audio-text
+  contrastive retrieval, cross-lingual grapheme-to-phoneme matching, and
+  multi-evidence safety verification.

@@ -1,3 +1,28 @@
-torch>=2.3
-numpy>=1.26
-# Install compatible transformers/torchaudio/FAISS for your GPU and pinned experiments.
+# Pinned research environment matching d:\University\Capstone\.venv\Scripts\python.exe
+torch==2.14.1
+torchaudio==2.11.1
+numpy==2.2.6
+pandas==2.3.3
+scipy==1.15.3
+scikit-learn==1.7.2
+transformers==5.20.2
+tokenizers==0.23.3
+huggingface_hub==2.2.0
+accelerate==1.15.0
+peft==0.21.2
+sentence-transformers==6.2.0
+faiss-cpu==1.15.1
+faster-whisper==1.2.1
+ctranslate2==4.8.3
+soundfile==0.14.0
+av==17.1.0
+RapidFuzz==3.14.5
+jiwer==4.0.0
+fastapi==0.155.0
+uvicorn==0.54.0
+pydantic==2.14.1
+python-multipart==0.0.32
+httpx==0.28.1
+psutil==7.2.2
+tqdm==4.70.1
+pytest==9.1.1

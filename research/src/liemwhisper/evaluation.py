@@ -417,21 +417,44 @@ class TerminologyEvaluator:
                     })
                     break
 
-        # Record category confusions on term-matched but category-mismatched
-        for p_idx in matched_pred_indices:
-            if p_idx not in matched_e2e_pred:
-                # Find corresponding gold term that matched lexically
-                p = pred_terms[p_idx]
-                for g_idx in matched_gold_indices:
-                    g = gold_terms[g_idx]
-                    if p.matches_term(g):
-                        category_matches.append({
-                            "term": p.term,
-                            "gold_category": g.category,
-                            "pred_category": p.category,
-                            "status": "CATEGORY_MISMATCH"
-                        })
-                        break
+        # Record category confusions on term-matched but category-mismatched (1-to-1 greedy)
+        used_mismatch_gold = set()
+        used_mismatch_pred = set()
+        for p_idx, p in enumerate(pred_terms):
+            if p_idx in matched_e2e_pred:
+                continue
+            for g_idx, g in enumerate(gold_terms):
+                if g_idx in matched_e2e_gold or g_idx in used_mismatch_gold:
+                    continue
+                if p.matches_term(g):
+                    used_mismatch_gold.add(g_idx)
+                    used_mismatch_pred.add(p_idx)
+                    category_matches.append({
+                        "term": p.term,
+                        "gold_category": g.category,
+                        "pred_category": p.category,
+                        "status": "CATEGORY_MISMATCH"
+                    })
+                    break
+
+        # Record all remaining unmatched gold occurrences (FN) and spurious predictions (FP)
+        for g_idx, g in enumerate(gold_terms):
+            if g_idx not in matched_e2e_gold and g_idx not in used_mismatch_gold:
+                category_matches.append({
+                    "term": g.term,
+                    "gold_category": g.category,
+                    "pred_category": None,
+                    "status": "MISSED_GOLD"
+                })
+
+        for p_idx, p in enumerate(pred_terms):
+            if p_idx not in matched_e2e_pred and p_idx not in used_mismatch_pred:
+                category_matches.append({
+                    "term": p.term,
+                    "gold_category": None,
+                    "pred_category": p.category,
+                    "status": "FALSE_POSITIVE"
+                })
 
         e2e_fp = len(pred_terms) - e2e_tp
         e2e_fn = len(gold_terms) - e2e_tp
@@ -473,6 +496,12 @@ class TerminologyEvaluator:
         total_e2e_fp = 0
         total_e2e_fn = 0
 
+        cat_canonical = {c.lower(): c for c in (taxonomy_categories or [])}
+
+        def _canon_cat(cat: Optional[str]) -> str:
+            c_str = str(cat or "Unassigned").strip() or "Unassigned"
+            return cat_canonical.get(c_str.lower(), c_str)
+
         per_category_stats = defaultdict(lambda: {"tp": 0, "fp": 0, "fn": 0, "support": 0})
         all_category_matches = []
 
@@ -493,14 +522,19 @@ class TerminologyEvaluator:
 
             # Accumulate per-category statistics
             for g in gold:
-                per_category_stats[g.category]["support"] += 1
+                per_category_stats[_canon_cat(g.category)]["support"] += 1
 
             for match in res["category_matches"]:
-                if match["status"] == "CORRECT":
-                    per_category_stats[match["gold_category"]]["tp"] += 1
-                elif match["status"] == "CATEGORY_MISMATCH":
-                    per_category_stats[match["pred_category"]]["fp"] += 1
-                    per_category_stats[match["gold_category"]]["fn"] += 1
+                status = match["status"]
+                if status == "CORRECT":
+                    per_category_stats[_canon_cat(match["gold_category"])]["tp"] += 1
+                elif status == "CATEGORY_MISMATCH":
+                    per_category_stats[_canon_cat(match["pred_category"])]["fp"] += 1
+                    per_category_stats[_canon_cat(match["gold_category"])]["fn"] += 1
+                elif status == "MISSED_GOLD":
+                    per_category_stats[_canon_cat(match["gold_category"])]["fn"] += 1
+                elif status == "FALSE_POSITIVE":
+                    per_category_stats[_canon_cat(match["pred_category"])]["fp"] += 1
 
         # Calculate Precision, Recall, F1
         def calc_prf(tp: int, fp: int, fn: int) -> Tuple[float, float, float]:
@@ -515,18 +549,27 @@ class TerminologyEvaluator:
         # Per-category report
         cat_report = {}
         macro_f1_list = []
-        target_cats = taxonomy_categories or sorted(list(per_category_stats.keys()))
+        if taxonomy_categories:
+            target_cats = list(taxonomy_categories)
+            for extra_cat, st in sorted(per_category_stats.items()):
+                if extra_cat not in target_cats and (st["support"] > 0 or st["fp"] > 0):
+                    target_cats.append(extra_cat)
+        else:
+            target_cats = sorted(list(per_category_stats.keys()))
 
         for cat in target_cats:
             st = per_category_stats[cat]
             cp, cr, cf1 = calc_prf(st["tp"], st["fp"], st["fn"])
             cat_report[cat] = {
                 "support": st["support"],
+                "tp": st["tp"],
+                "fp": st["fp"],
+                "fn": st["fn"],
                 "precision": cp,
                 "recall": cr,
                 "f1_score": cf1
             }
-            if st["support"] > 0:
+            if st["support"] > 0 or st["fp"] > 0:
                 macro_f1_list.append(cf1)
 
         category_macro_f1 = round(float(np.mean(macro_f1_list)), 6) if macro_f1_list else 0.0

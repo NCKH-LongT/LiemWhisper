@@ -1,252 +1,606 @@
-\documentclass[11pt,conference,onecolumn]{IEEEtran}
+\documentclass[11pt,conference,onecolumn,a4paper]{IEEEtran}
 \IEEEoverridecommandlockouts
 
+\usepackage[utf8]{inputenc}
+\usepackage[T5,T1]{fontenc}
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{algorithmic}
 \usepackage{algorithm}
-\usepackage[pdftex]{graphicx}
+\usepackage{graphicx}
 \usepackage{textcomp}
 \usepackage{xcolor}
-\usepackage{hyperref}
 \usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
 \usepackage{cite}
+\usepackage[hidelinks]{hyperref}
+
+% Helper macro for short Vietnamese UTF-8 excerpts under T5 encoding (Overleaf pdfLaTeX compatible)
+\newcommand{\vn}[1]{{\fontencoding{T5}\selectfont #1}}
+\newcommand{\simlex}{\mathrm{Sim}_{\mathrm{lex}}}
+\newcommand{\simphon}{\mathrm{Sim}_{\mathrm{phon}}}
+\newcommand{\simctx}{\mathrm{Sim}_{\mathrm{ctx}}}
+\newcommand{\sctrl}{s_{\mathrm{ctrl}}}
+\newcommand{\dacoust}{\Delta_{\mathrm{acoust}}}
+
+\hyphenation{Liem-Whisper Pho-Whisper Vi-Med-CSS Whisper-Small Whisper-Tiny op-tical net-works semi-conduc-tor}
 
 \def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
     T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
 
 \begin{document}
 
-\title{LiemWhisper: A Decoupled Contrastive Retrieval and Selective Gating Framework for Technical Terminology in Vietnamese Code-Switched Speech}
+\title{LiemWhisper: Auditable Multi-Evidence Gating and Open-Vocabulary Contrastive Grounding for Bilingual Vietnamese--English Technical Speech Recognition}
 
 \author{
-\IEEEauthorblockN{Le Quoc Khanh\IEEEauthorrefmark{1}, Student Co-Author 2\IEEEauthorrefmark{1}, Student Co-Author 3\IEEEauthorrefmark{1}, and Faculty Advisor\IEEEauthorrefmark{2}}
-\IEEEauthorblockA{\IEEEauthorrefmark{1}Department of Software Engineering, FPT University, Ho Chi Minh Campus, Vietnam\\
-\IEEEauthorrefmark{2}Department of Information Technology, FPT University, Ho Chi Minh Campus, Vietnam\\
-Email: \{khanhlqse1822, coauthor2, coauthor3\}@fpt.edu.vn, advisor@fe.edu.vn}
-}
+Le Quoc Khanh, Le Quoc Khoa, Dinh Khanh Thanh Trung,\\
+Nguyen Trung Nghia, and Truong Long\IEEEauthorrefmark{1}\\
+FPT University, Ho Chi Minh Campus, Vietnam\\
+\{lqkhanh292005, quockhoatg2020, thanhtrungshark29, nghia011104\}@gmail.com, and longt5@fpt.edu.vn
+\thanks{\IEEEauthorrefmark{1}Corresponding author and Faculty Advisor, FPT University, Ho Chi Minh City, Vietnam. Student authors (Group Gehihi, Information Technology Sub-committee): Le Quoc Khanh (SE193989), Le Quoc Khoa (SE193986), Dinh Khanh Thanh Trung (SE194007), and Nguyen Trung Nghia (SE190366). Code, audited metadata, and SHA-256 manifests are maintained at \url{https://github.com/NCKH-LongT/LiemWhisper}.}}
 
 \maketitle
 
 \begin{abstract}
-Code-switched automatic speech recognition (ASR) frequently degrades when encountering specialized foreign terminology due to acoustic-phonetic loanword divergence, out-of-vocabulary mismatches, and severe token frequency imbalance. In professional and educational computer science environments---such as software engineering oral assessments---missing critical English technical terminology (e.g., \textit{Equivalence Partitioning}, \textit{OAuth 2.0}, \textit{Mel-Frequency Cepstral Coefficients}) drastically impairs automated transcript evaluation and grading comprehension. While modern foundation models like Whisper transcribe native Vietnamese prose fluently, they consistently map domain-specific English terms onto phonetically similar native syllables or corrupted transliterations. Conversely, end-to-end generative rewriting models risk hallucinating factual distortions across otherwise correct conversational phrases. 
-
-In this paper, we propose \textbf{LiemWhisper}, a decoupled, non-destructive speech recognition framework that combines a frozen foundation ASR backbone with a dual-encoder acoustic-semantic contrastive retrieval head and an algorithmic phonetic decision gate. Rather than mutating native transcripts indiscriminately, LiemWhisper projects whole-utterance acoustic representations and technical glossary embeddings into a unified metric space ($d=256$) to isolate candidate technical terms, followed by an algorithmic Grapheme-to-Phoneme (G2P) alignment gate that authorizes replacements strictly under verified phonetic correspondence. On an empirical benchmark of 508 student oral examination recordings covering strictly unseen ISTQB terms, LiemWhisper achieves a Micro Recall@3 of 66.01\% and Recall@5 of 95.24\%, substantially outperforming Whisper Small (25.26\%). Furthermore, on an independent 200-sentence real-world student evaluation set across two speakers and diverse IT domains, LiemWhisper achieves a 99.4\% Correction Success Rate (CSR), reducing Corpus Word Error Rate (WER) from 7.06\% to 2.28\% (a 67.8\% relative error reduction) while enforcing a 0.0\% Harmful Correction Rate (HCR).
+Bilingual technical speech in Vietnamese university classrooms and oral examinations frequently embeds English software engineering terminology within Vietnamese matrix syntax. Frozen multilingual acoustic backbones often corrupt these loanwords via phonetic drift or monolingual transliteration, whereas unconstrained glossary prompting and sequence-to-sequence text correctors risk semantic substitutions or Vietnamese diacritic collapse. This paper presents LiemWhisper, a training-light, safety-bounded three-stage post-recognition pipeline that restores English technical terminology while preserving native Vietnamese fluency. Stage~1 generates an unprompted Whisper-Small baseline alongside an optional glossary-prompted hypothesis. Stage~2 scores open-vocabulary audio--term compatibility using uniformly sampled frozen Whisper-Tiny active frames and T5-Small text embeddings projected onto a unit hypersphere with live temperature scaling, prototype cross-entropy, hard-negative geometry regularization, and 4-head term-conditioned cross-attention. Stage~3 integrates a three-gram phonetic inverted index, deterministic Vietnamese--English grapheme-to-phoneme expansion, category-anchored contextual similarity, and batched Whisper-Tiny teacher-forced acoustic log-likelihood verification within a validation-calibrated logistic ranker and one-dimensional maximum-weight independent set span selector, optionally paired with a selective prompting gate. On an audited 2,096-utterance corpus (136 disjoint speakers, 253-term taxonomy, 24 ground-truth software testing targets), speaker-disjoint evaluation on 235 clean-gold utterances shows that Unified LiemWhisper raises end-to-end term-category F1 from 43.92\% to 82.50\% (81.72\% zero-alias) at 3.33\% harmful correction rate, while Hybrid Selective Gating reaches 87.23\% F1, 89.20\% category macro-F1, and 28.46\% WER ($p_{\mathrm{holm}}=0.0045$), with 0.00\% false insertion on a 100-sentence neutral control and real-time Whisper-Tiny CPU execution ($\mathrm{RTF}=0.3043$--$0.3774$).
 \end{abstract}
 
 \begin{IEEEkeywords}
-Automatic Speech Recognition (ASR), Code-Switching, Contrastive Learning, Dual-Encoder, Phonetic Alignment, Vietnamese-English, Technical Terminology.
+Automatic speech recognition, code-switching, contrastive learning, acoustic verification, safety gating.
 \end{IEEEkeywords}
 
 \section{Introduction}
 
-The globalization of technology and engineering education has made intra-sentential code-switching---the seamless alternation between a speaker's primary language and specialized English technical terminology---ubiquitous in technical lectures, industry meetings, and academic oral examinations \cite{istqb2023ctfl}. In Vietnam, software engineering students and software quality assurance (QA) professionals routinely construct sentences where Vietnamese grammatical syntax embeds English computer science loanwords, such as:
-\begin{quote}
-\textit{``Trong quá trình kiểm thử hệ thống, QA cần đánh giá \textbf{OAuth 2.0} để xác minh quy trình cấp quyền.''}
-\end{quote}
-Accurate transcription of such utterances is paramount for automated grading systems, meeting summarization, and documentation indexing. 
+Intra-sentential code-switching between Vietnamese matrix grammar and English domain terminology is ubiquitous in Southeast Asian computing education and oral defenses~\cite{sitaram2019survey,nguyen2026vimedcss,anh2025tspc}. For example, an utterance such as \textit{``\vn{Equivalence Partitioning chia tập dữ liệu đầu vào thành các phân vùng tương đương hợp lệ và không hợp lệ để giảm số lượng test case cần thiết}''} interleaves Vietnamese syntax with canonical English noun phrases. When ASR systems transcribe this mixed speech for oral grading or lecture indexing, distortions of English terms into Vietnamese syllables prevent concept matching, whereas aggressive rewriting of intact Vietnamese clauses degrades fluency.
 
-Despite remarkable advancements in large-scale weakly supervised speech models such as OpenAI Whisper \cite{radford2023robust} and monolingual architectures like PhoWhisper \cite{phan2023phowhisper}, existing ASR systems exhibit severe performance degradation on intra-sentential code-switched technical tokens. Because standard multilingual training objectives prioritize common native vocabulary, foreign technical loanwords pronounced with Vietnamese phonological accents are routinely suppressed or transliterated into distorted native approximations. For instance, our clinical audits reveal that Whisper Small frequently transcribes \textit{``OAuth 2.0''} as \textit{``ô to point siro''}, \textit{``JSON Schema Validation''} as \textit{``Jason Skima Validation''}, and \textit{``Data Leakage''} as \textit{``data lig A''}. When evaluated against standard computer science oral exams, baseline Whisper recovers fewer than 15\% of domain-specific technical terms verbatim.
+On speaker-disjoint audited tests, unprompted Whisper-Small~\cite{radford2023robust} preserves Vietnamese tone diacritics with zero harmful term edits, yet recovers only 28.70\% recall on embedded English terms (e.g., \textit{``test case''} $\to$ \textit{``\vn{tết cay}''}, \textit{``Decision Table Testing''} $\to$ \textit{``recent table testing''}). Monolingual Vietnamese fine-tuning in PhoWhisper-Small~\cite{le2024phowhisper} drops to 1.75\% end-to-end term-category F1 with 100.00\% harmful correction rate (HCR) because Vietnamese syllable priors overwrite English subwords. Static glossary prompting in Whisper~\cite{peng2023prompting} raises F1 to 74.57\%, but occasionally injects wrong glossary phrases or drops clause prefixes, while English \texttt{t5-small} LoRA post-correction~\cite{raffel2020exploring,hu2022lora,ma2023generative} degrades corpus WER from 33.39\% to 78.84\% by stripping Vietnamese diacritics.
 
-To address this deficiency, conventional approaches typically resort to post-ASR generative rewriting using sequence-to-sequence neural networks (e.g., T5 \cite{raffel2020exploring} or BART) or continuous ASR fine-tuning \cite{hu2021lora}. However, these approaches introduce critical vulnerabilities:
+Existing contextual biasing~\cite{pundak2018clas,sun2021tcpgen,li2024cbwhisper} and neural correction~\cite{chen2023hyporadise,mittal2025recast} methods typically require acoustic retraining or lack per-span rejection thresholds. We propose \textbf{LiemWhisper}, an auditable, safety-bounded post-recognition pipeline centered on conservative retention, investigating four research questions:
 \begin{enumerate}
-    \item \textbf{Generative Hallucination:} Autoregressive language models frequently rewrite fluent native clauses, inadvertently modifying numbers, dates, or non-technical words, leading to a high Harmful Correction Rate (HCR).
-    \item \textbf{Catastrophic Forgetting & Latency:} Fine-tuning full ASR decoders on specialized jargon requires thousands of annotated audio hours, inflates model size, and degrades general Vietnamese conversational fluency.
-    \item \textbf{Acoustic Information Loss:} Text-only post-processors operate exclusively on the corrupted transcript string, permanently discarding the rich spectral and phonemic cues preserved in the raw audio signal.
+    \item \textbf{RQ1 (End-to-End Restoration vs.\ Fluency):} Does multi-evidence phonetic, contextual, contrastive, and acoustic gating outperform Whisper-Small, PhoWhisper-Small, glossary prompting, fuzzy matching, and \texttt{t5-small} LoRA on speaker-disjoint splits?
+    \item \textbf{RQ2 (Hybrid Selective Gating):} Can selective alignment fuse glossary-prompted recall with Stage~3 verification to maximize F1 while keeping HCR low and reducing WER?
+    \item \textbf{RQ3 (False-Insertion Control):} Why is phonetic similarity alone insufficient on neutral Vietnamese speech, and can validation calibration drive false insertion rates (FIR) to zero?
+    \item \textbf{RQ4 (Open-Vocabulary Contrastive Generalization):} Under strict speaker- and term-disjoint splits, how effectively do frozen-backbone contrastive encoders and cross-attention rank unseen terms from audio frames?
 \end{enumerate}
 
-To overcome these challenges, we introduce \textbf{LiemWhisper}, an evidence-based, decoupled speech processing architecture. Instead of modifying the foundation ASR weights, LiemWhisper operates a dual-track paradigm: a frozen Whisper backbone generates the primary verbatim transcript, while an auxiliary contrastive dual-encoder extracts utterance-level acoustic features and projects them into a shared cosine embedding space with canonical technical glossary definitions. Candidate terms retrieved from this acoustic space are then validated by a regularized phonetic skeleton alignment gate before in-place substitution is permitted.
+Our main contributions are: (1) an audited 2,096-utterance Vietnamese--English technical corpus (7.77~h, 136 disjoint speakers, 253-term taxonomy, $\kappa_{\mathrm{taxonomy}}=0.8713$); (2) a three-stage auditable pipeline uniting frozen Whisper-Small (Stage~1), unit-sphere 4-head cross-attention contrastive retrieval (Stage~2), and deterministic VN--EN G2P, category-anchored TF-IDF, batched CTranslate2 acoustic verification, 1D MWIS selection, and selective prompting gating (Stage~3); (3) leakage-free nine-system evaluation with speaker-clustered bootstrap tests ($B=2{,}000$, Holm--Bonferroni) and candid negative findings; and (4) CPU real-time Tiny-backbone operation ($\mathrm{RTF}=0.3043$--$0.3774$) with long-form lecture WebVTT indexing and SQLite-WAL active learning.
 
-\begin{figure*}[t]
-\centering
-\includegraphics[width=0.88\textwidth]{Figures/liemwhisper_architecture.jpg}
-\caption{Overall architectural pipeline of LiemWhisper, illustrating the frozen Whisper ASR backbone, the dual-encoder contrastive retrieval space ($d=256$), and the algorithmic phonetic alignment and gating mechanism.}
-\label{fig:architecture}
-\end{figure*}
-
-The key contributions of this paper are summarized as follows:
-\begin{itemize}
-    \item We design a decoupled, non-destructive dual-encoder contrastive retrieval framework that recovers zero-shot technical terminology directly from speech representations without altering baseline conversational fluency.
-    \item We develop a rule-governed Cross-Lingual Grapheme-to-Phoneme (G2P) engine and phonetic skeleton alignment algorithm tailored specifically to Vietnamese-English phonotactic transfer rules.
-    \item We introduce a conservative decision gating mechanism that guarantees zero-hallucination behavior, achieving a 0.0\% Harmful Correction Rate (HCR) on valid native speech.
-    \item We demonstrate through extensive empirical evaluations on 508 unseen exam recordings and 200 real student test sentences that LiemWhisper achieves a 99.4\% Correction Success Rate (CSR) and a 67.8\% relative WER reduction.
-\end{itemize}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\textwidth]{Figures/fig_architecture.pdf}
+    \caption{Unified three-stage LiemWhisper pipeline. Stage~1 decodes raw audio via frozen Whisper-Small ($y_{\mathrm{raw}}$) and optional glossary prompting ($y_{\mathrm{B1}}$). Stage~2 projects uniformly sampled Whisper-Tiny active frames and bare T5-Small glossary embeddings onto a $d=256$ unit hypersphere via MLP heads and 4-head cross-attention to compute unit-sphere cosine priors $s_{\mathrm{ctrl}}(x,c_k)$. Stage~3 scans $1$--$5$ word windows via a 3-gram phonetic inverted index, deterministic VN--EN G2P, category-anchored TF-IDF context, and batched Whisper-Tiny (39M) teacher-forced acoustic log-likelihood verification, fused via a validation-calibrated logistic ranker and 1D MWIS dynamic programming before downstream lecture indexing and active-learning queuing.}
+    \label{fig:architecture}
+\end{figure}
 
 \section{Related Work}
 
-\subsection{Code-Switched Speech Recognition}
-Code-switching presents notorious challenges to conventional ASR systems due to grammatical boundary fluidity, acoustic phone mapping ambiguities, and severe scarcity of bilingual paired corpora \cite{phan2023phowhisper, radford2023robust}. Previous studies have explored acoustic frame-level Language Identification (LID) combined with constrained hybrid decoders. However, in low-resource engineering domains, technical terms constitute less than 5\% of total conversational tokens, causing multi-task decoders to neglect minority foreign tokens in favor of dominant native language priors.
+\textbf{Multilingual & Vietnamese ASR:} Weakly supervised models such as Whisper~\cite{radford2023robust} and self-supervised encoders including Conformer~\cite{gulati2020conformer}, wav2vec~2.0~\cite{baevski2020wav2vec}, HuBERT~\cite{hsu2021hubert}, XLS-R~\cite{babu2022xlsr}, and MMS~\cite{pratap2024scaling} have lowered error rates broadly. For Vietnamese, VIVOS~\cite{luong2016vivos}, VLSP~\cite{do2022vlsp}, VietMed~\cite{leduc2024vietmed}, and PhoWhisper~\cite{le2024phowhisper} improved monolingual fluency, while cross-dialect studies~\cite{vu2026vietnamese} show persistent domain-shift sensitivity; our experiments show that monolingual Vietnamese fine-tuning suppresses English subwords.
 
-\subsection{Audio-Text Contrastive Learning}
-Contrastive Language-Audio Pretraining (CLAP) \cite{elizalde2023clap} and AudioCLIP demonstrate that joint audio-text representation spaces enable effective zero-shot audio classification and text-to-audio retrieval. While CLAP focuses on broad environmental acoustic classification (e.g., sirens, bird songs), LiemWhisper specializes contrastive representation learning for high-precision technical phonetic discrimination in continuous speech, aligning frozen speech encoder representations with formal domain glossary taxonomies.
+\textbf{Code-Switched ASR & Contextual Biasing:} Code-switching benchmarks such as SEAME~\cite{lyu2015seame}, ASCEND~\cite{lovenia2022ascend}, Sitaram \textit{et al.}~\cite{sitaram2019survey}, TSPC~\cite{anh2025tspc}, and ViMedCSS~\cite{nguyen2026vimedcss} (with PhoBERT~\cite{nguyen2020phobert}) show that intra-sentential switches break LM transitions. Contextual biasing methods---CLAS~\cite{pundak2018clas}, Phoebe~\cite{bruguier2019phoebe}, TCPGen~\cite{sun2021tcpgen}, selective/phoneme-gated biasing~\cite{harding2023selective,futami2024phoneme}, and prompt-tuned Whisper variants (CB-Whisper~\cite{li2024cbwhisper}, PaRCo~\cite{he2025parco}, ReCAST~\cite{mittal2025recast})---require acoustic tuning or paired CS data, whereas frozen Whisper prompting~\cite{peng2023prompting,shin2022learning} lacks span-level verification.
 
-\subsection{Post-ASR Error Correction vs. Decoupled Evidence Retrieval}
-Recent investigations have applied pre-trained sequence-to-sequence transformers for post-ASR spelling correction \cite{raffel2020exploring, hu2021lora}. Although effective for monolingual typographical errors, generative post-processors fail in code-switched technical domains because they lack access to the underlying acoustic waveform. By decoupling transcription from terminology grounding, LiemWhisper preserves the integrity of native speech while harnessing acoustic representations for targeted terminology recovery.
+\textbf{Post-ASR Correction & Contrastive Phonology:} Seq2seq rescoring with BART~\cite{lewis2020bart}, T5~\cite{raffel2020exploring}, LoRA~\cite{hu2022lora}, HyPoradise~\cite{chen2023hyporadise}, and generative EC~\cite{ma2023generative} risks diacritic loss and hallucination. LiemWhisper instead combines contrastive audio--text alignment (CPC~\cite{oord2018cpc}, SupCon~\cite{khosla2020supcon}, CLIP~\cite{radford2021clip}, AudioCLIP~\cite{guzhov2022audioclip}, CLAP~\cite{elizalde2023clap}, SpeechT5~\cite{ao2022speecht5}, FAISS~\cite{johnson2021faiss}) with classical edit distance~\cite{wagner1974string,navarro2001guided,monge1996field}, G2P~\cite{mortensen2018epitran}, and Vietnamese L1--L2 phonology~\cite{kirby2011vietnamese,nguyen2008prosodic,kang2016french} over an eight-category software/AI taxonomy~\cite{ammann2016introduction} (Table~\ref{tab:paradigm_matrix}, Appendix~\ref{app:methods}).
 
-\section{System Architecture and Methodology}
+\section{Proposed Unified Architecture}
 
-The overall architecture of LiemWhisper is illustrated in Fig.~\ref{fig:architecture}. The system consists of three coordinated processing tiers: (i) Foundation ASR Transcription, (ii) Contrastive Audio-Text Candidate Retrieval, and (iii) Algorithmic Phonetic Alignment and Decision Gating.
+\subsection{Problem Formulation and Safety-Bounded Editing Principle}
+Given an input 16~kHz mono audio signal $x(t)$ and a canonical domain glossary $\mathcal{V} = \{(c_k, \gamma_k, \mathcal{A}_k)\}_{k=1}^{|\mathcal{V}|}$ comprising canonical English terms $c_k$, discrete domain categories $\gamma_k \in \{1,\dots,8\}$, and optional pronunciation aliases $\mathcal{A}_k$ (empty in zero-alias evaluation), let $y_{\mathrm{raw}} = \mathcal{F}_{\mathrm{ASR}}(x)$ denote the unprompted baseline transcript. Rather than predicting an unconstrained token sequence $\hat{y}$ from scratch, LiemWhisper treats technical term restoration as a constrained span-editing problem over non-overlapping $n$-gram windows $w_i = (s_i, e_i)$ extracted from $y_{\mathrm{raw}}$ (or from a selectively gated prompted transcript $y_{\mathrm{gated}}$). Each candidate substitution $(w_i \mapsto c_k)$ receives a multi-evidence acceptance probability $P(\mathrm{accept} \mid x, y_{\mathrm{raw}}, w_i, c_k)$. Any span failing validation-calibrated acceptance thresholds $\tau$ (for multi-word phrases) or $\tau_{\mathrm{single}}$ (for single-word terms) retains the existing tokens, enforcing structural conservatism on neutral Vietnamese segments.
 
-\subsection{Foundation ASR Backbone}
-Given an input speech waveform $x(t) \in \mathbb{R}^T$, the raw audio is resampled to $16\text{ kHz}$ mono 16-bit PCM. The frozen ASR backbone (Whisper Small) executes greedy autoregressive decoding to generate a raw verbatim transcript:
+\subsection{Stage 1: Frozen Whisper-Small Backbone and Optional Prompting}
+Stage~1 freezes \texttt{openai/whisper-small} (244M parameters) so that native Vietnamese syntactic particles, classifiers, and tone diacritics never suffer catastrophic forgetting or subword corruption. For standalone inference (\texttt{System P}), Whisper-Small decodes with language forced to Vietnamese (\texttt{vi}, \texttt{beam\_size=5}) and no prompt bias to yield $y_{\mathrm{raw}}$. When operating in hybrid mode (\texttt{Hybrid B1 + Selective Gate}), a second hypothesis $y_{\mathrm{B1}}$ is decoded by conditioning the Whisper-Small initial prompt buffer on sorted glossary strings from $\mathcal{V}$~\cite{peng2023prompting}. Because $y_{\mathrm{B1}}$ boosts recall on rare multi-word compounds while occasionally swapping confusable glossary terms or altering clauses, $y_{\mathrm{B1}}$ is routed through Stage~3's \texttt{HybridB1SelectiveGate} rather than accepted blindly.
+
+\subsection{Stage 2: Open-Vocabulary Contrastive Audio--Term Retrieval}
+To capture acoustic evidence directly before lexical candidate generation, Stage~2 projects audio utterances and glossary entries onto a normalized $d=256$-dimensional hypersphere without retraining the frozen Whisper or T5 encoders.
+
+\subsubsection{Frozen Acoustic and Text Encoders}
+Active speech regions of $x(t)$ are passed through a frozen Whisper-Tiny encoder and uniformly subsampled (\texttt{np.linspace}) across the active segment to $T_{\mathrm{act}}=64$ encoder frames $H_a \in \mathbb{R}^{64 \times 384}$, yielding mean-pooled vector $u_a = \frac{1}{64}\sum_{t=1}^{64} H_a[t] \in \mathbb{R}^{384}$ for dual-encoder baselines. Simultaneously, each bare canonical term string $c_k$ is encoded by frozen \texttt{google-t5/t5-small} and mean-pooled to $u_{t_k} \in \mathbb{R}^{512}$. Precomputing glossary text vectors once permits zero-shot scoring of newly added terms without audio re-training.
+
+\subsubsection{MLP Projections and Prototype Contrastive Loss}
+Both dual encoders (\texttt{E0\_ProtoCE} and \texttt{E0\_HardNeg\_Reg}) employ identical two-layer projection heads (\texttt{AudioProjectionHead} and \texttt{TextProjectionHead}):
 \begin{equation}
-y_{\text{raw}} = \text{Whisper}(x)
+\phi(u) = \mathrm{Norm}_2\!\left( W_2\,\sigma_{\mathrm{GELU}}\!\left(\mathrm{Drop}_{0.1}\!\left(\mathrm{LN}(W_1 u + b_1)\right)\right) + b_2 \right),
 \end{equation}
-Because the backbone weights remain frozen, baseline conversational fluency and diacritic punctuation accuracy on standard Vietnamese are fully preserved.
-
-\subsection{Dual-Encoder Contrastive Retrieval Space}
-To extract technical terminology directly from acoustic cues, we construct an auxiliary multimodal retrieval pipeline:
-\begin{itemize}
-    \item \textbf{Acoustic Encoder ($f_a$):} We leverage the frozen encoder of Whisper Tiny to extract frame-level acoustic representations $H_a \in \mathbb{R}^{T' \times 384}$, followed by temporal mean-pooling to derive an utterance-level vector $u_a \in \mathbb{R}^{384}$.
-    \item \textbf{Text Encoder ($f_t$):} Each canonical domain term $c_k$ and its formal specification from the taxonomy are encoded via a pre-trained transformer encoder, yielding a semantic vector $u_t \in \mathbb{R}^{512}$.
-    \item \textbf{Projection Heads & Metric Space:} Both representations are mapped into a unified latent space $\mathbb{R}^d$ ($d=256$) via linear projection matrices $W_a \in \mathbb{R}^{384 \times 256}$ and $W_t \in \mathbb{R}^{512 \times 256}$:
-    \begin{equation}
-    z_a = \frac{W_a u_a}{\|W_a u_a\|_2}, \quad z_{t_k} = \frac{W_t u_{t_k}}{\|W_t u_{t_k}\|_2}
-    \end{equation}
-\end{itemize}
-During training on known domain samples, the projection weights are optimized via an InfoNCE supervised prototype classification loss with temperature $\tau = 0.07$:
+where $W_1 \in \mathbb{R}^{512 \times d_{\mathrm{in}}}$, $\mathrm{LN}$ denotes LayerNorm, $W_2 \in \mathbb{R}^{256 \times 512}$, and $\mathrm{Norm}_2(v) = v / \max(\|v\|_2, 10^{-8})$ enforces unit-norm projections $z_a, z_{t_k} \in \mathbb{S}^{255}$. Logit scaling uses a live learnable log-temperature $\vartheta$ initialized at $\ln(1/0.07)$:
 \begin{equation}
-\mathcal{L} = -\frac{1}{B}\sum_{i=1}^B \log \frac{\exp(\langle z_{a_i}, z_{t_{y_i}}\rangle / \tau)}{\sum_{k=1}^K \exp(\langle z_{a_i}, z_{t_k}\rangle / \tau)}
+\alpha = \exp(\vartheta)\big|_{\mathrm{clamp}[10^{-4},\,100.0]}, \qquad \ell_{i,k} = \alpha \,(z_{a,i}^\top z_{t_k}),
 \end{equation}
-At inference time, technical terms are indexed in a sub-millisecond vector database using cosine similarity $\text{sim}(z_a, z_{t_k}) = z_a^\top z_{t_k}$, returning the Top-$K$ candidate terms $\{c_1, \dots, c_K\}$.
+multiplying logits directly without gradient detachment so temperature adapts cleanly during backpropagation.
 
-\subsection{Cross-Lingual G2P and Phonetic Skeleton Engine}
-Candidate terms returned by the retrieval head must be verified against the misrecognized ASR span. We devise an algorithmic Cross-Lingual Grapheme-to-Phoneme (G2P) engine that models Vietnamese-English loanword phonology:
-\begin{enumerate}
-    \item \textbf{Diacritic Stripping:} Vietnamese tonal marks are removed to expose the core syllable base (e.g., \textit{``bớt''} $\to$ \textit{``bot''}, \textit{``hút''} $\to$ \textit{``hut''}).
-    \item \textbf{Phonetic Invariant Grouping:} Vowel digraphs and consonant manners of articulation are harmonized into invariant tokens:
-    \begin{align*}
-        \{\text{ay, ai, ey, ei, ây}\} &\to \text{E}, \quad \{\text{ee, ea, ie, ia, i, y}\} \to \text{I} \\
-        \{\text{x, z, j, d, s}\} &\to \text{s}, \quad \{\text{c, k, q}\} \to \text{k}, \quad \{\text{b, p}\} \to \text{b}
-    \end{align*}
-    \item \textbf{Sequence Similarity:} Given a candidate term skeleton $S_{\text{term}}$ and a raw ASR span skeleton $S_{\text{span}}$, their normalized phonetic similarity is computed via edit distance:
-    \begin{equation}
-    \text{Sim}_{\text{phon}}(S_{\text{span}}, S_{\text{term}}) = 1.0 - \frac{\text{Lev}(S_{\text{span}}, S_{\text{term}})}{\max(|S_{\text{span}}|, |S_{\text{term}}|)}
-    \end{equation}
-\end{enumerate}
+For multi-term training clips, \texttt{train\_hardneg\_and\_crossattn.py} expands each clip into deduplicated single-label audio--term training pairs $(x_i, y_i)$ ($1{,}452$ pairs over $685$ recordings and $12$ seen terms $\mathcal{T}_{\mathrm{train}}$). \texttt{E0\_ProtoCE} optimizes standard cross-entropy $\mathcal{L}_{\mathrm{CE}}(i) = -\ln \frac{\exp(\ell_{i,y_i})}{\sum_{k=1}^{12} \exp(\ell_{i,k})}$. To sharpen discrimination among acoustically confusable terms, \texttt{E0\_HardNeg\_Reg} blends $\mathcal{L}_{\mathrm{CE}}$ with a margin-boosted hard-negative objective (\texttt{hard\_neg\_weight} $w_{\mathrm{hn}}$, top-$k$ hardest non-target prototypes $\mathcal{H}_i$) and frozen T5 MSE geometry regularization:
+\begin{align}
+\mathcal{L}_{\mathrm{HN}}(i) &= -\ln \frac{\exp(\ell_{i,y_i})}{\exp(\ell_{i,y_i}) + \sum_{k \neq y_i} \exp(\tilde{\ell}_{i,k})}, \qquad
+\tilde{\ell}_{i,k} = \begin{cases} \ell_{i,k} + \ln w_{\mathrm{hn}}, & k \in \mathcal{H}_i \\ \ell_{i,k}, & \text{otherwise} \end{cases} \\
+\mathcal{L}_{\mathrm{geo}} &= \mathrm{MSE}(Z_T Z_T^\top,\, U_T U_T^\top) + 0.5\,\mathrm{MSE}(Z_T,\, Z_T^{(0)}), \\
+\mathcal{L}_{\mathrm{total}} &= 0.5\,\mathcal{L}_{\mathrm{CE}} + 0.5\,\mathcal{L}_{\mathrm{HN}} + 2.0\,\mathcal{L}_{\mathrm{geo}},
+\end{align}
+where $Z_T$ stacks projected training text vectors, $U_T$ stacks L2-normalized frozen T5 vectors, and $Z_T^{(0)}$ denotes initial projections ($w_{\mathrm{hn}}=2.0, k=3$ for \texttt{E0\_HardNeg\_Reg}; $w_{\mathrm{hn}}=1.5, k=2$ for \texttt{CrossAttentionContrastiveModel}).
 
-\subsection{Safety Decision Gating}
-To prevent erroneous substitutions, a strict thresholding gate is enforced:
+\subsubsection{Term-Conditioned Cross-Attention Scoring}
+Global mean pooling over 64 active frames averages away brief English loanword bursts inside 10--15~s Vietnamese utterances. \texttt{CrossAttentionContrastiveModel} replaces static audio pooling with a 4-head scaled dot-product cross-attention module where each projected term prototype $z_{t_k} \in \mathbb{R}^{256}$ queries the projected frame sequence $Z_F \in \mathbb{R}^{64 \times 256}$ via projections $(W_q, W_k, W_v, W_o)$ ($d_h = 256 / 4 = 64$):
 \begin{equation}
-y_{\text{final}} = \begin{cases} 
-\text{Replace}(y_{\text{raw}}, s_{\text{span}} \to c_k) & \text{if } \text{Sim}_{\text{phon}} \ge \theta_{\text{gate}} \text{ and } c_k \in \text{Top-}K \\
-y_{\text{raw}} & \text{otherwise (Safe Retention)}
+A_k = \mathrm{softmax}\!\left(\frac{Q_k K_F^\top}{\sqrt{d_h}}\right) V_F, \qquad \tilde{z}_{a,k} = \mathrm{Norm}_2\!\left(W_o A_k + \bar{z}_F\right),
+\end{equation}
+with residual global frame mean $\bar{z}_F = \frac{1}{64}\sum_{t=1}^{64} Z_F[t]$. Because $\tilde{z}_{a,k}$ is conditioned per candidate term $c_k$, \texttt{CachedContrastiveTermScorer} evaluates $\sctrl(x, c_k) = \tilde{z}_{a,k}^\top z_{t_k}$ directly after input-feature standardization on the selected Stage~3 top-$K$ candidates (without using an external FAISS index or output sigmoid transformation), preserving raw cosine geometry as a continuous signal into \texttt{EvidenceRanker}.
+
+\subsection{Stage 3: Multi-Evidence Grounding, Acoustic Verification, and Safety Gating}
+Given $y_{\mathrm{raw}}$ (or $y_{\mathrm{gated}}$), Stage~3 generates, scores, and arbitrates candidate glossary edits through five deterministic and auditable components.
+
+\subsubsection{3-Gram Phonetic Inverted Index and Deterministic VN--EN G2P}
+Scanning every $n$-gram window ($n \in \{1,\dots,5\}$ words) exhaustively against large vocabularies incurs $O(N |\mathcal{V}|)$ overhead. Instead, \texttt{PhoneticInvertedIndex} indexes every term alias and G2P-transcribed variant by overlapping character 3-grams over normalized text, collapsed phonetic skeletons, and converted G2P skeletons, retrieving at most $32$ candidate terms per span while placing short tokens ($\le 4$ chars) into a dedicated short-term bucket.
+
+To bridge cross-script phonetic variation without neural G2P instability, \texttt{english\_word\_to\_vn\_phonetic()} applies ordered English morphological decomposition (8 compound splits, 18 ASCII phonetic suffix rules such as \texttt{-tion} $\to$ \texttt{son}, \texttt{-ment} $\to$ \texttt{men}, \texttt{-ology} $\to$ \texttt{lo gi}, \texttt{-ing} $\to$ \texttt{in}), soft-$c/g$, magic-$e$, and consonant-cluster rules. Both ASR windows and G2P expansions are mapped into a canonical representation by \texttt{phonetic\_skeleton()}: following lowercase accent removal via \texttt{remove\_vn\_accents()}, digraph rules \texttt{qu}$\to$\texttt{kW} and \texttt{gi}$\to$\texttt{s} execute prior to vowel harmonizations (\texttt{\{ay,ai,ey,ei\}}$\to$\texttt{E}, \texttt{\{ee,ea,ie,ia,i,y\}}$\to$\texttt{I}, \texttt{\{oo,ou,u\}}$\to$\texttt{U}, \texttt{\{aw,ow,au,oa,o\}}$\to$\texttt{O}, \texttt{a}$\to$\texttt{A}) and ordered consonant collapses (\texttt{ph}$\to$\texttt{f}, \texttt{th}$\to$\texttt{t}, \texttt{tr|ch}$\to$\texttt{C}, \texttt{ngh|ng}$\to$\texttt{n}, \texttt{kh}$\to$\texttt{k}, \texttt{gh|g}$\to$\texttt{g}, \texttt{w}$\to$\texttt{v}, \texttt{W}$\to$\texttt{w}, \texttt{[xzjds]}$\to$\texttt{s}, \texttt{[ckq]}$\to$\texttt{k}, \texttt{[bp]}$\to$\texttt{b}, \texttt{[dt]}$\to$\texttt{t}) plus consecutive-character deduplication. Enforcing digraph ordering prevents \texttt{qu}/\texttt{gi} corruption by subsequent vowel collapses (note that because accents are stripped first and \texttt{[xzjds]} precedes \texttt{[dt]}, accented vowel/coronal edge rules collapse deterministically through those shared groups).
+
+\subsubsection{L1--L2 Weighted Phonetic Edit Similarity}
+Standard Levenshtein distance~\cite{wagner1974string} penalizes systematic Vietnamese L1 transfer---especially dropped English final stops---equally with arbitrary consonant substitutions. For two skeletons $(a,b)$ of length $(m,n)$, \texttt{weighted\_phonetic\_similarity()} solves minimum-cost dynamic programming with substitution costs $\delta$:
+\begin{equation}
+\delta(a_i, b_j) = \begin{cases}
+0.00, & a_i = b_j \\
+0.60, & \{a_i, b_j\} \in \{\{b,f\},\{v,b\},\{l,r\},\{s,c\},\{k,g\}\} \\
+0.75, & a_i, b_j \in \{A,E,I,O,U\} \\
+1.00, & \text{otherwise}
 \end{cases}
 \end{equation}
-Where $\theta_{\text{gate}} = 0.50$. If the audio span is unintelligible or if the speaker omitted the technical term entirely, LiemWhisper defaults to safe retention, rigorously ensuring that correct native clauses remain unaltered.
+and asymmetric coda-drop / weak-glide insertion/deletion penalties $\rho(c) = 0.55$ when deleting or inserting coda obstruents $\{t,d,s,k,p,b\}$ near word endings ($\max(m,n) \ge 4$) or silent/weak glide \texttt{h}, vs.\ $1.00$ elsewhere. The blended phonetic score fuses sequence similarity $s_{\mathrm{seq}} = \max(s_{\mathrm{raw\_skel}}, s_{\mathrm{g2p}})$ (using $0.75\,s_{\mathrm{base}} + 0.25\,s_{\mathrm{weighted}}$ when $s_{\mathrm{base}} \ge 0.50$) and monotone token alignment $s_{\mathrm{tok}}$:
+\begin{equation}
+\simphon(w, c_k) = \begin{cases}
+0.35\,s_{\mathrm{seq}} + 0.65\,s_{\mathrm{tok}}, & s_{\mathrm{tok}} > 0 \\
+0.92\,s_{\mathrm{seq}}, & s_{\mathrm{tok}} = 0
+\end{cases}
+\end{equation}
+subject to a multi-word guard setting $\simphon = 0$ if any constituent word of a multi-word candidate has minimum alignment below $0.58$. Candidate prefiltering keeps spans passing $0.4\,\simlex + 0.6\,\simphon \ge 0.45$ (top-$K=2$ per span). Simultaneously, $\simlex(w,c_k)$ computes character token-sort similarity against canonical and alias forms, and $m_{\mathrm{top2}}$ records the top-2 heuristic gap.
 
-\section{Experimental Setup}
+\subsubsection{Category-Anchored Context Compatibility}
+A phonetic near-match such as \textit{``\vn{tết cay}''} vs.\ \textit{Test Case} could be a false positive in casual speech lacking technical vocabulary. \texttt{ContextualCompatibilityScorer} builds a smoothed TF-IDF corpus over all 253 canonical term texts, 56 glossary definitions covering software testing concepts, and bilingual Vietnamese--English \texttt{CATEGORY\_ANCHORS} covering all eight taxonomy classes---deliberately excluding sibling term lists from context lexicons to avoid intra-category keyword leakage. High-frequency generic words ($\mathrm{df} > 0.6 N_{\mathrm{docs}}$) receive zero IDF weight. For utterance context $u$ excluding span $w_i$, hierarchical similarity combines scaled direct term similarity $c_{\mathrm{term}} = \min(1.0,\, 2.5\cos(u, c_k))$ and scaled category centroid similarity $c_{\mathrm{cat}} = \min(1.0,\, 2.0\cos(u, \gamma_k))$:
+\begin{equation}
+\simctx(u, c_k) = \begin{cases}
+\min(1.0,\, 0.65\,c_{\mathrm{term}} + 0.35\,c_{\mathrm{cat}}), & c_{\mathrm{term}} > 0 \\
+0.20\,c_{\mathrm{cat}}, & c_{\mathrm{term}} = 0.
+\end{cases}
+\end{equation}
 
-\subsection{Datasets}
-We evaluate LiemWhisper across two distinct experimental corpora collected from computer science undergraduate students at FPT University:
-\begin{enumerate}
-    \item \textbf{Benchmark 508 (Zero-Shot Held-Out Set):} A dataset of 2,096 audio recordings across 15 distinct oral exam questions. A strict zero-shot partition isolates 508 audios containing 6 held-out ISTQB terms (\textit{Bug Report, Code Coverage, Equivalence Partitioning, Load Testing, Statement Coverage, Stress Testing}) with 756 gold occurrences. The model has never seen these 6 terms during contrastive training.
-    \item \textbf{Real-World Student Oral Exam Set (200 Sentences):} A freshly collected corpus consisting of 200 real student spoken sentences across two independent speakers (100 sentences from Speaker 1 focusing on Software Architecture, API Design, and MLOps; 100 sentences from Speaker 2 focusing on Signal Processing, Speech Recognition, and ISTQB QA).
-\end{enumerate}
+\subsubsection{Batched Teacher-Forced Acoustic Log-Likelihood Verification}
+Surface string matching and text context cannot veto an acoustic signal that clearly uttered an unrelated Vietnamese phrase. \texttt{AcousticTeacherForcingScorer} loads \texttt{Whisper-Tiny (39M)} via \texttt{CTranslate2 int8}~\cite{radford2023robust}, computes the encoder representation \texttt{encode(storage)} \emph{once} per clip, and evaluates original vs.\ candidate-substituted hypothesis strings via chunked batched \texttt{align(..., batch\_size $\le$ 16)}:
+\begin{equation}
+\dacoust = \mathrm{clamp}\!\left(\overline{\mathrm{LL}}(y_{\mathrm{cand}} \mid x) - \overline{\mathrm{LL}}(y_{\mathrm{orig}} \mid x),\, -3.0,\, 3.0\right).
+\end{equation}
+In the current implementation, $y_{\mathrm{orig}}$ passes raw \texttt{asr\_transcript} while $y_{\mathrm{cand}}$ substitutes normalized lowercase tokens with the capitalized candidate term. When an upper-bound probability check (\texttt{estimate\_max\_probability()}) cannot reach threshold even under maximum acoustic reward ($+3.0$) or the candidate is already an exact match, live acoustic alignment is skipped to save compute. Because brief single-word substitutions exhibit higher tokenization variance, Stage~3 enforces a word-count-adaptive acoustic veto threshold ($L_{\mathrm{words}} = \max(1, \mathrm{words}(c_k))$):
+\begin{equation}
+\tau_{\mathrm{acoust}}(L_{\mathrm{words}}) = -0.18 - \frac{0.15}{\sqrt{L_{\mathrm{words}}}}.
+\end{equation}
+Candidates with $\dacoust < \tau_{\mathrm{acoust}}$ incur a linear logit penalty $-2.5\,|\dacoust - \tau_{\mathrm{acoust}}|$ prior to acceptance scoring.
 
-\subsection{Evaluation Metrics}
-We measure performance across four rigorous academic dimensions:
-\begin{itemize}
-    \item \textbf{Corpus Word Error Rate (WER):} Total word edit distance over total reference words across the entire corpus.
-    \item \textbf{Term Recall@$K$:} Proportion of gold terminology occurrences successfully present in the Top-$K$ candidate list.
-    \item \textbf{Correction Success Rate (CSR):} Proportion of originally misrecognized ASR technical terms that are successfully restored to their canonical English spelling:
-    $$\text{CSR} = \frac{\text{Successful Fixes}}{\text{Total Erroneous Baseline Spans}}$$
-    \item \textbf{Harmful Correction Rate (HCR):} Proportion of originally correct ASR words corrupted by improper substitution. A trustworthy system must achieve $\text{HCR} \approx 0.0\%$.
-\end{itemize}
+\subsubsection{Validation-Calibrated Evidence Ranker and 1D MWIS DP}
+\texttt{EvidenceRanker.fit\_on\_data()} fits a class-balanced \texttt{LogisticRegression} classifier~\cite{pedregosa2011scikit} exclusively on utterance-overlapping candidate spans from the audited \texttt{val\_clean} partition ($N=304$, $3{,}339$ spans of which $2{,}146$ match utterance gold terms under Full Unified features). For each candidate $(w_i, c_k)$, the logit score $z$ is:
+\begin{align}
+z &= w_{\mathrm{lex}}\simlex + w_{\mathrm{phon}}\simphon + w_{\mathrm{acoust}}\dacoust + w_{\mathrm{ctx}}\simctx \nonumber\\
+  &\quad + w_{\mathrm{margin}} m_{\mathrm{top2}} + w_{\mathrm{ctrl}}\sctrl + b + 0.35\cdot\mathbb{I}_{\mathrm{prior}} - \pi_{\mathrm{veto}},
+\end{align}
+where $\mathbb{I}_{\mathrm{prior}}$ adds $+0.35$ for alias, dual-engine, or G2P phonetic matches and $\pi_{\mathrm{veto}}$ is the acoustic penalty above. Exact lexical matches ($\simlex \ge 0.99$ and exact lowercase equality) retain probability $1.0$, while other candidates pass through $P(\mathrm{accept}) = \sigma(z)$ and require $P(\mathrm{accept}) \ge \tau_{\mathrm{eff}}$ ($\tau=0.45$, tightened to $\tau_{\mathrm{single}} = \min(0.92, \tau + 0.12) = 0.57$ for single-word terms). Finally, \texttt{solve\_mwis\_spans()} executes exact 1D Maximum-Weight Independent Set dynamic programming over surviving spans ordered by end token index, maximizing total utility:
+\begin{equation}
+U(w_i, c_k) = P_{\mathrm{accept}}(w_i,c_k)\,\frac{1 + 0.12\,(L_k - 1)}{1 + 0.25\,\max(0, L_{w_i} - L_k - 1)},
+\end{equation}
+which gently favors complete multi-word compound recoveries ($L_k > 1$ words) over over-wide word-bloat spans ($L_{w_i} > L_k + 1$). Table~\ref{tab:calibrated_weights} and Algorithm~\ref{alg:unified_inference} (Appendix~\ref{app:methods}) report the calibrated weights learned on \texttt{val\_clean} and summarize end-to-end execution. Notice that contextual TF-IDF ($\approx 8.6$) and weighted phonetics ($\approx 6.4$--$6.5$) dominate positive evidence, while the Stage~2 contrastive prior ($\approx 3.0$) and acoustic delta ($\approx 1.25$) suppress ungrounded surface false positives.
 
-\begin{figure}[t]
-\centering
-\includegraphics[width=0.75\textwidth]{Figures/liemwhisper_contributions.jpg}
-\caption{Taxonomy of contributions and experimental evaluation framework employed across benchmark datasets.}
-\label{fig:contributions}
-\end{figure}
+\subsubsection{Hybrid Selective Gating Over Prompted Decoding}
+In \texttt{Hybrid B1 + Selective Gate}, Stage~1 additionally generates $y_{\mathrm{B1}}$. As formalized in Algorithm~\ref{alg:hybrid_gate} (Appendix~\ref{app:methods}), word sequences $(y_{\mathrm{raw}}, y_{\mathrm{B1}})$ are aligned via \texttt{SequenceMatcher} opcodes, all non-glossary edits from $y_{\mathrm{B1}}$ are preserved, and every canonical glossary span $c_k$ surfaced in $y_{\mathrm{B1}}$ beyond unprompted \texttt{B0} counts is grounded against the aligned $y_{\mathrm{raw}}$ span ($b_0$ within a $\pm 15$-word search neighborhood), full prompted context $\simctx(y_{\mathrm{B1}}, c_k)$, and Whisper-Tiny acoustic delta $\dacoust$. Prompted glossary hallucinations failing phonetic ($\simphon < 0.52 \land \simctx < 0.28$), severe phonetic ($\simphon < 0.42$), or acoustic ($\dacoust < -0.25$) bounds are reverted to $b_0$ before passing $y_{\mathrm{gated}}$ into Algorithm~\ref{alg:unified_inference} to rescue remaining missed terms.
 
-\section{Results and Discussion}
+\subsection{Downstream Extensions: Long-Form Lecture Processor and Active Learning}
+Beyond short 13~s oral answers, \texttt{LongFormLectureProcessor} segments longer audio using Silero VAD (falling back deterministically to RMS energy thresholding when offline) into 8--25~s chunks with 1.0~s boundary overlap. To ensure acoustic verification aligns chunk audio cleanly, each chunk writes a temporary 16~kHz mono PCM WAV file for \texttt{Whisper-Tiny} scoring before overlap deduplication emits WebVTT subtitles and Markdown glossaries. Separately, \texttt{ActiveLearningQueue} persists spans with boundary probabilities in $[0.35, 0.65]$ into an SQLite-WAL queue (\texttt{pending}, \texttt{accepted}, \texttt{rejected}) with JSONL export for incremental recalibration of \texttt{EvidenceRanker}.
 
-\subsection{Zero-Shot Terminology Retrieval (Benchmark 508)}
-Table~\ref{tab:main_results} presents the retrieval performance on the 508-audio held-out benchmark. Baseline Whisper Small achieves only 25.26\% exact-match terminology recall, confirming that standard ASR decoders fail on specialized foreign technical loanwords.
+\section{Audited Dataset, Annotation Governance, and Experimental Protocol}
+
+\subsection{Data Collection, Schema Cleaning, and Provenance Audit}
+We compiled an educational Vietnamese--English technical speech corpus (\texttt{gold\_with\_asr\_v1.csv} $\to$ audited \texttt{gold\_with\_asr\_v2\_clean.csv}) spanning 15 university software testing oral prompts (\texttt{Q01}--\texttt{Q15}). Raw speaker names were stripped and mapped deterministically via salted SHA-256 hashes into anonymous speaker identifiers (\texttt{SPK\_001}--\texttt{SPK\_136}) with zero speaker overlap across train/validation/test splits. Running our programmatic audit pipeline categorized all 2,096 16~kHz recordings (7.77~h; mean 13.34~s) into \texttt{clean\_gold} ($1{,}968$ recordings: 1,429 train / 304 val / 235 test across 98 / 20 / 18 speakers), \texttt{corrupted\_empty\_label\_excluded} ($88$ recordings, including 6 defective test clips), and \texttt{pending\_review\_flagged} ($40$ un-adjudicated double-annotated disagreements retained in raw full \texttt{test}; full breakdown in Table~\ref{tab:corpus_audit}, Appendix~\ref{app:dataset}).
+
+Evaluating both \texttt{clean\_gold} ($N=235$) and unedited full \texttt{test} ($N=245$) exposes why empty-label artifact isolation matters for HCR accounting: on full \texttt{test}, five of the six \texttt{corrupted\_empty\_label\_excluded} rows where \texttt{gold\_terms=[]} trivially matched \texttt{B0=[]} expand the denominator from 30 to 35 and trigger apparent false-positive penalties when active systems recover spoken terms (shifting HCR from 3.33\% on \texttt{clean\_gold} to 14.29\%--17.14\% on \texttt{full}). Three residual boundary defects remain inside \texttt{clean\_gold} (\texttt{REC\_0906}, \texttt{REC\_0254}, \texttt{REC\_1831}), accounting for the 1/30 (3.33\%) HCR error in \texttt{P\_Full}/\texttt{Hybrid}.
+
+\subsection{Taxonomy Construction, Domain Coverage, and Inter-Annotator Agreement}
+Our glossary (\texttt{glossary\_taxonomy\_v1.json}) compiles 253 canonical English terms across eight technical categories (Table~\ref{tab:taxonomy}, Appendix~\ref{app:dataset}). All 1,968 audited \texttt{clean\_gold} utterances originate from the 15 software testing prompts and contain ground-truth targets drawn from \textbf{24 unique terms across five software testing categories}, while the remaining 229 taxonomy terms (including 167 terms across Software Architecture, ML, and Speech Processing) serve as open-vocabulary distractors. Grounded in datasheet governance~\cite{gebru2021datasheets}, inter-annotator reliability over a 300-row double-annotated QC sample (\texttt{iaa\_qc\_report.json}) reached 85.33\% exact consensus, 89.34\% word agreement, 87.78\% term-set Jaccard overlap, and $\kappa_{\mathrm{taxonomy}} = 0.8713$ ($\mathrm{PABAK}=0.8400$, Gwet's $\mathrm{AC1}=0.9122$, $\kappa_{\mathrm{term\_presence}}=0.1321$ due to the high base-rate prevalence paradox~\cite{cohen1960coefficient,landis1977measurement}); 44 flagged disagreements remain in \texttt{disagreements\_for\_adjudication.csv} for future manual resolution.
+
+\subsection{Leakage-Free Splits, Verifier Protocol, and Statistical Testing}
+For RQ4 without train--test leakage, Stage~2 contrastive models were trained and evaluated strictly on \texttt{clean\_gold} subsets enforcing \emph{zero speaker overlap} and \emph{zero term overlap}: 685 training recordings ($1{,}452$ single-label audio--term pairs, 97 speakers, 12 seen terms), 145 seen-term validation recordings (20 speakers), 283 unseen-term validation-plus-test recordings (38 speakers, 421 unseen occurrences across 12 unseen terms), and 124 held-out unseen-term test recordings (18 speakers, 182 unseen occurrences). All Stage~2 variants used seed \texttt{42}, batch size \texttt{32}, learning rate \texttt{0.0008}, 40 epochs for dual encoders ($w_{\mathrm{hn}}=2.0, k=3$), and 35 epochs for cross-attention ($w_{\mathrm{hn}}=1.5, k=2$).
+
+For end-to-end Stage~3 evaluation, we track corpus WER, character error rate (CER), precision, recall, End-to-End Term-Category F1, Category Macro-F1 (averaged across the five populated target categories while penalizing any spurious predictions into the three distractor categories), Correct Substitution Rate ($\mathrm{CSR}$, fraction of corrupted gold terms restored correctly), and Harmful Correction Rate ($\mathrm{HCR}$, reported as utterance-level $\mathrm{HCR}_{\mathrm{utt}}$ on audited splits where exact-set intact utterances form the denominator, and reported alongside corpus-wide $\mathrm{HCR}_{\mathrm{all}}$ in the 200-sentence pilot). False Insertion Rate ($\mathrm{FIR}$) is evaluated on \texttt{benchmark\_100\_noterm\_vn.csv}, a \textbf{synthetic text-only control suite} of 100 neutral Vietnamese sentences across 10 speaker-tag groups with zero glossary matches and no accompanying WAV recordings, executed with \texttt{audio\_path=None} (and \texttt{b0=b1} for Hybrid) to isolate the non-acoustic false-alarm discipline of Stage~3 text/phonetic/context gating. An anonymized 200-sentence controlled pilot recorded by two co-authors (\texttt{S01} and \texttt{S02}, 100 utterances each, \texttt{benchmark\_200\_anonymized.csv}) separates algorithmic G2P coverage (\texttt{zero-alias}) from curated aliases. Test acoustic verification runs \texttt{Whisper-Tiny (39M) CT2 int8} with precomputed cache hit rates of 99.15\%--99.86\% across LiemWhisper Whisper-Small runs, invoking live batched \texttt{CT2.align} on the remaining cache misses (5--40 batch calls across systems). Statistical significance uses two-sided speaker-clustered bootstrap resampling ($B=2{,}000$, 18 test speakers, minimum $p \approx 0.0005$) with Holm--Bonferroni multiplicity control ($\alpha=0.05$)~\cite{bisani2004bootstrap,liu2020blockwise,holm1979simple}. All baseline extractors follow the unified repository code (\texttt{baselines.py}, where pre-normalization space splitting sorts hyphenated \texttt{Non-functional Testing} alongside two-word terms, documented as a baseline indexing limitation for future revision).
+
+\section{Experimental Results and Analysis}
+
+\subsection{Stage 2 Open-Vocabulary Contrastive Retrieval (RQ4)}
+Table~\ref{tab:contrastive_unseen} and Fig.~\ref{fig:retrieval_recall}(a) report zero-overlap unseen-term retrieval on both the 38-speaker (\texttt{val+test}) and 18-speaker (\texttt{test-only}) evaluation sets. On unseen Set~B (12 unseen terms), \texttt{CrossAttentionContrastiveModel} leads all audio-contrastive models on ranking depth, reaching 52.49\% Micro R@5 (31.47\% Micro MRR, 33.20\% Macro MRR) on 38 speakers and 51.65\% Micro R@5 (31.67\% Micro MRR) on 18 speakers, outperforming pooled dual encoders \texttt{E0\_ProtoCE} (43.23\% R@5) and \texttt{E0\_HardNeg\_Reg} (45.61\% R@5). Dynamic 4-head attention across 64 uniform active frames better isolates brief code-switched terms than static temporal mean pooling.
 
 \begin{table}[htbp]
 \centering
-\caption{Terminology Retrieval Performance on the 508-Audio Unseen Benchmark}
-\label{tab:main_results}
-\begin{tabular}{@{}llcccccc@{}}
+\caption{Leakage-Free Stage~2 Open-Vocabulary Contrastive Retrieval (\texttt{clean\_gold}, Zero Speaker and Zero Term Overlap)}
+\label{tab:contrastive_unseen}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccccccc@{}}
 \toprule
-\textbf{Candidate Setting} & \textbf{System} & \textbf{Macro R@1} & \textbf{Macro R@3} & \textbf{Macro R@5} & \textbf{Micro R@1} & \textbf{Micro R@3} & \textbf{Micro R@5} \\
+\textbf{Evaluation Split} & \textbf{Model / Baseline} & \multicolumn{4}{c}{\textbf{Set A: Full 24 Terms (Micro \%)}} & \multicolumn{4}{c}{\textbf{Set B: 12 Unseen Terms (Micro / Macro \%)}} \\
+\cmidrule(lr){3-6}\cmidrule(lr){7-10}
+& & \textbf{R@1} & \textbf{R@3} & \textbf{R@5} & \textbf{MRR} & \textbf{R@1} & \textbf{R@3} & \textbf{R@5} & \textbf{MRR} \\
 \midrule
-\textbf{Baseline ASR} & Whisper Small (Frozen) & 23.43\% & — & — & 25.26\% & — & — \\
+\multirow{4}{*}{\shortstack[l]{Val+Test Unseen\\(38 Spk, $N=283$, 421 occ.)}}
+& Text Prompt Prior (Oracle Prompt$^\dagger$) & 16.63 & 49.41 & 66.03 & 35.11 & 16.63 / 24.73 & 57.72 / 61.48 & 82.66 / 86.57 & 38.75 / 44.95 \\
+& \texttt{E0\_ProtoCE} (Dual MLP) & 1.43 & 13.78 & 25.65 & 16.43 & 12.59 / 15.72 & 30.64 / 29.86 & 43.23 / 40.28 & 29.41 / 30.92 \\
+& \texttt{E0\_HardNeg\_Reg} (Dual + Geo) & 0.24 & 12.83 & 22.33 & 14.83 & \textbf{13.54} / \textbf{16.25} & 30.88 / 29.68 & 45.61 / 42.05 & 30.60 / 31.56 \\
+& \texttt{CrossAttentionContrastiveModel} & \textbf{2.38} & \textbf{15.91} & \textbf{30.40} & \textbf{18.55} & 13.06 / 16.08 & \textbf{32.54} / \textbf{31.80} & \textbf{52.49} / \textbf{50.88} & \textbf{31.47} / \textbf{33.20} \\
 \midrule
-\textbf{Setting B} & Text-Only Prompt Baseline & 12.11\% & 50.00\% & 87.50\% & 16.27\% & 49.87\% & 83.33\% \\
-\textit{(6 Unseen Terms)} & \textbf{LiemWhisper (E0 Dual-Encoder)} & \textbf{20.96\%} & \textbf{57.78\%} & \textbf{95.47\%} & \textbf{26.98\%} & \textbf{66.01\%} & \textbf{95.24\%} \\
-& \textit{Net Acoustic Gain ($\Delta$)} & \textit{+8.85 pp} & \textit{+7.78 pp} & \textit{+7.97 pp} & \textit{+10.71 pp} & \textit{+16.14 pp} & \textit{+11.91 pp} \\
-\midrule
-\textbf{Setting A} & \textbf{LiemWhisper (E0 Dual-Encoder)} & 2.95\% & 12.50\% & 23.43\% & 3.97\% & 15.48\% & 28.17\% \\
-\textit{(Full 24 Terms)} & & & & & & & \\
+\multirow{3}{*}{\shortstack[l]{Test-Only Unseen$^\dagger$\\(18 Spk, $N=124$, 182 occ.)}}
+& \texttt{E0\_ProtoCE} (Dual MLP) & 1.65 & 12.64 & 23.63 & 16.14 & 12.09 / 15.32 & 29.67 / 28.63 & 45.05 / 40.73 & 28.91 / 30.32 \\
+& \texttt{E0\_HardNeg\_Reg} (Dual + Geo) & 0.55 & 12.09 & 18.68 & 14.40 & \textbf{13.74} / \textbf{16.53} & 26.92 / 26.21 & 42.31 / 38.71 & 29.56 / 30.67 \\
+& \texttt{CrossAttentionContrastiveModel} & \textbf{2.75} & \textbf{16.48} & \textbf{30.77} & \textbf{18.56} & 13.19 / 16.13 & \textbf{32.97} / \textbf{32.66} & \textbf{51.65} / \textbf{49.19} & \textbf{31.67} / \textbf{33.24} \\
 \bottomrule
-\end{tabular}
+\multicolumn{10}{@{}l@{}}{\scriptsize $^\dagger$Text Prompt Prior encodes oracle assigned prompt question text (\texttt{prompt\_id}) and was logged on the 38-speaker pool only.}
+\end{tabular}%
+}
 \end{table}
 
-While the Text-Only Prompt Baseline provides an informational prior due to exam topic clustering (achieving 49.87\% Micro R@3), LiemWhisper achieves \textbf{66.01\%} Micro Recall@3 and \textbf{95.24\%} Micro Recall@5. This demonstrates a net complementary gain of \textbf{$+16.14\text{ percentage points}$} directly attributable to acoustic representation grounding. In other words, when an exam prompt mentions multiple possible testing techniques, raw speech representations provide the decisive disambiguating signal.
+Two critical negative findings emerge from leakage-free evaluation. First, Set~B Micro R@1 remains modest (13.06\% for Cross-Attention and 13.54\% for HardNeg on 38 speakers), and Set~A R@1 falls to 2.38\% (below 4.17\% uniform chance) because prototypes trained on the 12 seen classes attract ambiguous frames strongly when both pools are combined. Second, the \texttt{Text Prompt Prior} achieves 82.66\% Micro R@5 on Set~B because encoding the oracle assigned \texttt{prompt\_id} question text leaks topic-word overlap independently of speech audio (see Fig.~\ref{fig:retrieval_recall}, Appendix~\ref{app:results}). Consequently, standalone Stage~2 is unsuitable as an autonomous transcript editor and operates solely as an auxiliary cosine prior $\sctrl$ inside Stage~3 ($w_{\mathrm{ctrl}}=2.9865$), with isolated end-to-end ablations removing Stage~2 planned for future work.
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.72\columnwidth]{Figures/fig_retrieval_recall.pdf}
-\caption{Zero-shot technical terminology retrieval trajectory across candidate pool sizes $K \in \{1, 3, 5, 10\}$ on the 508 unseen exam recordings benchmark. LiemWhisper provides a decisive $+16.14\%$ net acoustic retrieval gain over text-only prompt priors, surging to $95.24\%$ coverage at Top-5.}
-\label{fig:retrieval_recall}
-\end{figure}
+\subsection{End-to-End Bilingual Benchmark on Audited Splits (RQ1, RQ2)}
+Calibrated solely on \texttt{val\_clean} ($N=304$, $\tau^*=0.45$, $\tau_{\mathrm{single}}=0.57$; Fig.~\ref{fig:hybrid_tradeoff}(a)), Stage~3 preserves validation HCR below the 10.0\% safety cap (9.76\%) at 86.14\% Val F1. Table~\ref{tab:master_benchmark} reports nine-system end-to-end performance on both \texttt{clean\_gold} ($N=235$) and full \texttt{test} ($N=245$), visualized in Fig.~\ref{fig:retrieval_recall}(b) and Fig.~\ref{fig:hybrid_tradeoff}(b), with speaker-clustered bootstrap tests in Table~\ref{tab:bootstrap_sig}. On \texttt{clean\_gold} ($N=235$), unprompted \texttt{B0: Whisper-Small} recovers only 43.92\% Term-Cat F1 (35.20\% Cat Macro-F1) at 33.39\% WER. \texttt{B0-Pho: PhoWhisper-Small} collapses to 1.75\% F1 (1.85\% Cat Macro-F1, 39.42\% WER, 100.00\% HCR) due to Vietnamese syllable overwriting, and applying Stage~3 over PhoWhisper (\texttt{PhoWhisper + System P}) only recovers 52.84\% F1 with 63.33\% HCR ($-29.66\%$ F1 vs.\ \texttt{P Full}, $p_{\mathrm{holm}}=0.0045$). Neural \texttt{B3-T5} lowers F1 to 41.32\% and inflates WER to 78.84\% (20.00\% HCR) due to \texttt{t5-small} SentencePiece diacritic erasure. \texttt{B2: Lexical Fuzzy} lifts F1 to 67.58\% without changing native words, and \texttt{B1: Glossary Prompting} achieves 74.57\% F1 / 29.29\% WER at 6.67\% HCR.
 
-\subsection{End-to-End Evaluation on 200 Real Student Sentences}
-To evaluate the end-to-end efficacy of the complete pipeline (ASR + Contrastive Retrieval + Phonetic Gating), we deployed LiemWhisper on the independent 200-sentence oral exam corpus. The empirical results are detailed in Table~\ref{tab:200_results}.
+Without requiring glossary prompting, strictly algorithmic \texttt{P (Zero-Alias)} lifts Term-Cat F1 to 81.72\% (+37.80\% over \texttt{B0}, $p_{\mathrm{holm}}=0.0045$; 83.82\% Cat Macro-F1) at 3.33\% HCR and 49.27\% CSR. Integrating Stage~2 priors and unified aliases (\texttt{P Full Unified}) reaches 82.50\% F1 (+7.93\% over \texttt{B1}, $p_{\mathrm{holm}}=0.0045$; 84.32\% Cat Macro-F1, 51.22\% CSR, 29.86\% WER), though its $-0.57\%$ raw WER difference vs.\ \texttt{B1} is not statistically significant ($p_{\mathrm{holm}}=0.0805$). Finally, \texttt{Hybrid B1 + Selective Gate} achieves the overall Pareto optimum: \textbf{87.23\% E2E Term-Cat F1} (+43.31\% over \texttt{B0}, +12.66\% over \texttt{B1}, both $p_{\mathrm{holm}}=0.0045$), \textbf{89.20\% Cat Macro-F1}, \textbf{28.46\% WER} (a significant $+0.83\%$ WER reduction even beyond raw \texttt{B1}, $p_{\mathrm{holm}}=0.0045$), \textbf{17.80\% CER}, \textbf{63.41\% CSR}, and \textbf{3.33\% HCR}. The same system ordering holds on full $N=245$ (86.48\% F1, 88.44\% Cat Macro-F1, 28.65\% WER for \texttt{Hybrid}).
 
 \begin{table}[htbp]
 \centering
-\caption{Full End-to-End Performance on 200 Real Student Spoken Sentences}
-\label{tab:200_results}
-\begin{tabular}{@{}lcccc@{}}
+\caption{Nine-System End-to-End Evaluation on Audited \texttt{clean\_gold} ($N=235$) and Full Test Split ($N=245$)}
+\label{tab:master_benchmark}
+\scriptsize
+\setlength{\tabcolsep}{3.0pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llcccccccc@{}}
 \toprule
-\textbf{Evaluation Metric} & \textbf{Speaker 1 (Khoa)} & \textbf{Speaker 2 (Nghĩa)} & \textbf{Combined Dataset (200)} & \textbf{Technical Note} \\
+\textbf{Split} & \textbf{System} & \textbf{WER (\%)} & \textbf{CER (\%)} & \textbf{P / R (\%)} & \textbf{Term F1 (\%)} & \textbf{Cat F1 (\%)} & \textbf{HCR (\%)} & \textbf{CSR (\%)} & \textbf{Net / Cache} \\
 \midrule
-Total Evaluated Sentences & 100 & 100 & \textbf{200} & Full student test set \\
-Baseline ASR Term Exact Match & 14.0\% & 12.0\% & \textbf{13.0\%} (26/200) & Terms transcribed correctly by Whisper \\
-Baseline ASR Term Errors & 86.0\% & 88.0\% & \textbf{87.0\%} (174/200) & Severe phonetic loanword corruption \\
+\multirow{9}{*}{\rotatebox[origin=c]{90}{\shortstack{\texttt{clean\_gold}\\($N=235$)}}}
+& \texttt{B0: Whisper-Small} & 33.39 & 20.47 & 93.53 / 28.70 & 43.92 & 35.20 & \textbf{0.00} (0) & 0.00 (0) & +0 / --- \\
+& \texttt{B0-Pho: PhoWhisper-Small} & 39.42 & 28.09 & \textbf{100.00} / 0.88 & 1.75 & 1.85 & 100.00 (30) & 0.00 (0) & $-30$ / --- \\
+& \texttt{B1: Glossary Prompting} & 29.29 & 18.08 & 93.96 / 61.81 & 74.57 & 79.15 & 6.67 (2) & 32.68 (67) & +65 / --- \\
+& \texttt{B2: Lexical Fuzzy Matching} & 33.39 & 20.47 & 89.45 / 54.30 & 67.58 & 66.65 & 3.33 (1) & 27.80 (57) & +56 / --- \\
+& \texttt{B3-T5: T5-LoRA Corrector} & 78.84 & 39.41 & 96.75 / 26.27 & 41.32 & 34.08 & 20.00 (6) & 0.49 (1) & $-5$ / --- \\
+& \texttt{P (Zero-Alias, Val-Cal.)} & 29.89 & 18.45 & 91.99 / 73.51 & 81.72 & 83.82 & 3.33 (1) & 49.27 (101) & +100 / 99.15\% \\
+& \texttt{P (Full Unified Stage 2$\to$3)} & 29.86 & 18.45 & 92.58 / 74.39 & 82.50 & 84.32 & 3.33 (1) & 51.22 (105) & +104 / 99.84\% \\
+& \textbf{\texttt{Hybrid B1 + Selective Gate}} & \textbf{28.46} & \textbf{17.80} & 91.11 / \textbf{83.66} & \textbf{87.23} & \textbf{89.20} & 3.33 (1) & \textbf{63.41} (130) & \textbf{+129} / 99.86\% \\
+& \texttt{PhoWhisper-Small + P} & 35.44 & 26.25 & 86.87 / 37.97 & 52.84 & 41.49 & 63.33 (19) & 16.10 (33) & +14 / 96.82\% \\
 \midrule
-\textbf{Correction Success Rate (CSR)} & \textbf{100.0\%} & \textbf{98.9\%} & \textbf{99.4\%} (173/174) & Successful restoration to canonical English \\
-\textbf{Harmful Correction Rate (HCR)} & \textbf{0.0\%} & \textbf{0.0\%} & \textbf{0.0\%} (0/26) & Zero native words or correct spans corrupted \\
-\textbf{Post-Liem Terminology Accuracy} & \textbf{100.0\%} & \textbf{99.0\%} & \textbf{99.5\%} (199/200) & Absolute jump from 13.0\% $\to$ 99.5\% \\
-\midrule
-Corpus WER (Baseline Whisper) & 6.51\% & 7.61\% & \textbf{7.06\%} & Raw transcription error rate \\
-Corpus WER (LiemWhisper Output) & \textbf{1.97\%} & \textbf{2.58\%} & \textbf{2.28\%} & Substantial transcription error reduction \\
-\textbf{Relative Error Reduction (RER)} & \textbf{69.7\%} & \textbf{66.1\%} & \textbf{67.8\%} & Over two-thirds of word errors eliminated \\
+\multirow{9}{*}{\rotatebox[origin=c]{90}{\shortstack{Full Test\\($N=245$)}}}
+& \texttt{B0: Whisper-Small} & 33.17 & 20.50 & 92.25 / 28.42 & 43.45 & 35.02 & \textbf{0.00} (0) & 0.00 (0) & +0 / --- \\
+& \texttt{B0-Pho: PhoWhisper-Small} & 40.04 & 28.57 & \textbf{100.00} / 0.87 & 1.72 & 1.84 & 85.71 (30) & 0.48 (1) & $-29$ / --- \\
+& \texttt{B1: Glossary Prompting} & 29.47 & 18.32 & 91.35 / 61.82 & 73.74 & 78.35 & 17.14 (6) & 32.38 (68) & +62 / --- \\
+& \texttt{B2: Lexical Fuzzy Matching} & 33.17 & 20.50 & 87.68 / 54.01 & 66.85 & 66.08 & 11.43 (4) & 27.14 (57) & +53 / --- \\
+& \texttt{B3-T5: T5-LoRA Corrector} & 78.63 & 39.29 & 94.49 / 26.03 & 40.82 & 33.89 & 17.14 (6) & 0.48 (1) & $-5$ / --- \\
+& \texttt{P (Zero-Alias, Val-Cal.)} & 29.93 & 18.62 & 90.16 / 73.54 & 81.00 & 83.09 & 14.29 (5) & 49.05 (103) & +98 / 99.15\% \\
+& \texttt{P (Full Unified Stage 2$\to$3)} & 29.89 & 18.66 & 90.74 / 74.40 & 81.76 & 83.58 & 14.29 (5) & 50.95 (107) & +102 / 99.84\% \\
+& \textbf{\texttt{Hybrid B1 + Selective Gate}} & \textbf{28.65} & \textbf{18.05} & 89.17 / \textbf{83.95} & \textbf{86.48} & \textbf{88.44} & 17.14 (6) & \textbf{63.81} (134) & \textbf{+128} / 99.86\% \\
+& \texttt{PhoWhisper-Small + P} & 36.14 & 26.76 & 84.06 / 37.74 & 52.10 & 40.80 & 65.71 (23) & 15.71 (33) & +10 / 96.82\% \\
 \bottomrule
-\end{tabular}
+\end{tabular}%
+}
 \end{table}
 
-As shown in Table~\ref{tab:200_results} and illustrated in Fig.~\ref{fig:student_benchmark}, Whisper Small correctly recognized only 13.0\% of technical terms in raw transcription. By integrating LiemWhisper, terminology accuracy increased to \textbf{99.5\%}, with 173 out of 174 corrupted terms successfully restored ($\text{CSR} = 99.4\%$). Crucially, the Harmful Correction Rate was strictly \textbf{0.0\%}: across all 26 sentences where Whisper was already accurate, the gating mechanism preserved the original spans without a single erroneous substitution.
+\subsection{Negative-Control FIR and Controlled Co-Author Pilot (RQ1, RQ3)}
+Table~\ref{tab:noterm_and_pilot} and Fig.~\ref{fig:student_benchmark} (Appendix~\ref{app:results}) summarize false-positive control on \texttt{No-Term 100} alongside the anonymized co-author ablation (\texttt{S01}/\texttt{S02}). Because \texttt{No-Term 100} is a text-only control (\texttt{audio\_path=None}, \texttt{b0=b1}), \texttt{B3-T5} inserts terms at 2.0\% FIR while inflating WER to 119.98\% (61.83\% CER), and uncalibrated \texttt{P (Default)} commits 2.0\% FIR. Conversely, \textbf{every validation-calibrated configuration (\texttt{P Zero-Alias}, \texttt{P Full Unified}, and \texttt{Hybrid}) yields 0.0\% FIR at unchanged 0.69\% WER}. On the controlled 200-sentence pilot (\texttt{S01}/\texttt{S02}, baseline 18.5\% accuracy, 7.00\% WER), zero-alias G2P raises accuracy to 82.5\% (CSR 78.53\%, WER 3.51\%, $\mathrm{HCR}_{\mathrm{all}}=3.00\%$), while curated aliases reach 97.5\% accuracy (CSR 96.93\%, WER 2.32\%, $\mathrm{HCR}_{\mathrm{all}}=2.00\%$).
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.82\columnwidth]{Figures/fig_student_benchmark.pdf}
-\caption{End-to-end empirical evaluation on the 200 real-world student assessment benchmark. (a) Term recognition accuracy and Word Error Rate (WER) comparison before and after Liem STT correction, achieving a 67.8\% relative error reduction. (b) Speaker-disaggregated metrics across Speaker 1 (Khoa) and Speaker 2 (Ngh\~{i}a) demonstrating consistent high Correction Success Rate (CSR = 99.4\%) and strict zero-harmful-correction safety (HCR = 0.0\%).}
-\label{fig:student_benchmark}
-\end{figure}
+\subsection{Symmetric Phonetic Overlap Analysis (RQ3)}
+Fig.~\ref{fig:phonetic_gating} (Appendix~\ref{app:results}) computes $\max_{w \in u, c \in \mathcal{V}} \simphon(w, c)$ over all 253 terms across corrupted utterances ($n=163$), native \texttt{benchmark\_200} contexts ($n=200$), and \texttt{No-Term 100} sentences ($n=100$). While 98.8\% of corrupted baseline terms exceed $\theta=0.50$ ($\mu=0.76$), 83.5\% of native context windows and 69.0\% of pure Vietnamese \texttt{No-Term 100} utterances also collide with at least one of 253 terms under phonetic string matching alone, confirming why multi-evidence context, contrastive priors, and acoustic gating are indispensable. Across the 163 corrupted spans, 38.7\% ($n=63$) are native Vietnamese transliterations, 32.5\% ($n=53$) are partial truncations or omissions, and 28.8\% ($n=47$) are English-like phonetic drifts.
 
-\subsection{Analysis of Edge Cases and Omission Defense}
-A notable event occurred in Sentence 9 of Speaker 2 (\textit{Diarization Error Rate}), where the speaker accidentally skipped the terminology entirely during the spoken recording, uttering only: \textit{``Trong quá trình kiểm thử hệ thống, QA cần đánh giá để đánh giá khả năng phân biệt...''}. 
-While a naive generative language model would hallucinate the missing term based on grammatical context, LiemWhisper's phonetic alignment engine detected an acoustic span void ($\text{Sim}_{\text{phon}} = 0.0$), correctly rejecting candidate substitution and preserving the sentence safely. This demonstrates the robustness of grounding error correction in multimodal acoustic evidence.
+\subsection{CPU Latency, Real-Time Factor, and Long-Form Validation}
+Table~\ref{tab:latency_longform} (Appendix~\ref{app:results}) reports CPU timing across all 245 test recordings (mean audio duration 12.83~s) using a \texttt{Whisper-Tiny CT2 int8} (\texttt{beam=1}) ASR engine alongside Stage~3 post-processing. Baseline Stage~3 without acoustic scoring (\texttt{P-Fast}) adds 45.38~ms post-processing (0.3043 E2E Tiny RTF), cached \texttt{P-Full} adds 44.39~ms, and cached \texttt{Hybrid} post-processing adds 48.50~ms. Uncached live batched acoustic verification completes in 927.55~ms acoustic + 971.12~ms total post-processing (0.3774 E2E Tiny RTF, $p_{95}=0.6999$), roughly half the post-processing cost of neural \texttt{B3-T5} (1,880.40~ms). On a 236.22~s concatenated 15-clip recording (\texttt{REC\_0241..REC\_0257}), \texttt{LongFormLectureProcessor} ran 12 VAD/RMS chunks in 39.73~s wall-clock time (0.1682 RTF, 8 batch alignment calls), producing WebVTT/Markdown outputs while recalling 4 of 21 unique gold terms end-to-end under greedy \texttt{beam=1} Whisper-Tiny decoding. Complementing offline indexing, uncertain spans in $[0.35, 0.65]$ route into \texttt{ActiveLearningQueue} (SQLite-WAL persistence) for instructor review.
 
-\begin{figure}[htbp]
-\centering
-\includegraphics[width=0.82\columnwidth]{Figures/fig_phonetic_gating.pdf}
-\caption{Mechanistic analysis of the phonetic decision gating engine. (a) Empirical distribution of phonetic skeleton similarity ($\text{Sim}_{\text{phon}}$) establishing a clear separation between non-target native vocabulary and corrupted technical loanword spans at $\theta_{\text{gate}} = 0.50$. (b) Breakdown of baseline loanword distortion modalities across the 174 corrupted student spans, dominated by broken native transliterations (62.1\%).}
-\label{fig:phonetic_gating}
-\end{figure}
+\subsection{Qualitative Error Analysis}
+Table~\ref{tab:qualitative_examples} (Appendix~\ref{app:results}) contrasts outputs across five \texttt{clean\_gold} test recordings from speaker \texttt{SPK\_018} (\texttt{qualitative\_error\_analysis.json}). When Whisper-Small distorts embedded compounds---rendering \textit{``Decision Table Testing''} as \textit{``recent table testing''} (\texttt{REC\_0243}), \textit{``Integration Testing''} as \textit{``Interaction testing''} (\texttt{REC\_0244}), or \textit{``Requirement Traceability Matrix''} as \textit{``\vn{rửa ngoài mình chắc} ability magic''} (\texttt{REC\_0249})---Stage~3 phonetic indexing and G2P restore canonical terms while preserving Vietnamese grammar. In \texttt{REC\_0243}, \texttt{B1} prompting drifts to \textit{``Regression Table Testing''}; \texttt{Hybrid} recovers both target terms because Stage~3 \texttt{System P} overwrites the mis-substituted phrase with \textit{``Decision Table Testing''} alongside rescuing \textit{``Boundary Value Analysis''}. Meanwhile, \texttt{B3-T5} strips tone diacritics and inserts spurious terms (\textit{``Firewall''} in \texttt{REC\_0249}), and \texttt{PhoWhisper + P} suffers severe upstream syllabic erasure (\textit{``vali valiola''} in \texttt{REC\_0242}). Remaining misses occur when upstream ASR mangles opening words into unrelated English phrases (\textit{``We've added a titillation''} for \textit{``Equivalence Partitioning''} in \texttt{REC\_0241}).
 
-\section{Conclusion and Future Work}
+\section{Limitations, Ethics, and Reproducibility}
 
-In this paper, we introduced LiemWhisper, an evidence-based, decoupled speech recognition framework designed to solve technical terminology loss in Vietnamese-English code-switched oral discourse. By combining a frozen foundation ASR backbone with a contrastive audio-text dual-encoder and an algorithmic G2P phonetic decision gate, LiemWhisper reliably retrieves and restores domain-specific terminology without requiring costly end-to-end retraining or risking generative hallucinations. Empirical evaluations on 508 unseen exam recordings demonstrate a $+16.14\text{ pp}$ complementary gain over text-only context, while real-world student testing yields a 99.4\% Correction Success Rate and a 67.8\% relative WER reduction with zero harmful corruptions.
+Six key limitations bound our findings: (1) Stage~2 unseen Set~B R@1 remains 13.06\% (Set~A 2.38\% due to seen-prototype pull) and isolated Stage~3 component ablations remain future work; (2) all 1,968 \texttt{clean\_gold} recordings target 24 Software Testing terms across 18 test speakers ($N=235$/$245$), yielding $\pm 7\%$--$8\%$ bootstrap CIs; (3) 44 IAA disagreements (\texttt{disagreements\_for\_adjudication.csv}) and 3 boundary defects (\texttt{REC\_0906}, \texttt{REC\_0254}, \texttt{REC\_1831}) remain for manual cleanup; (4) \texttt{No-Term 100} is text-only (\texttt{audio\_path=None}) and the \texttt{S01}/\texttt{S02} pilot is non-blinded; (5) \texttt{B3-T5} uses English \texttt{t5-small} rather than ViT5/PhoBERT; and (6) Tiny-backbone CPU RTF is measured separately from two-pass Whisper-Small accuracy, with long-form recall (4/21) reflecting greedy \texttt{beam=1} Tiny decoding.
 
-Future work will explore token-level Connectionist Temporal Classification (CTC) alignment heads for fine-grained multi-word boundary localization and investigate expanding the dual-encoder metric space to cross-domain healthcare and financial conversational applications.
+All recordings were collected under a drafted university governance protocol (\texttt{ethics\_and\_datasheet.md}; formal FPT University \texttt{IRB Protocol ID: pending institutional assignment}) with server-side opt-in consent (\texttt{HTTP 400} if unconsented), grade independence, cascade deletion, export PII stripping, and salted \texttt{SPK\_} pseudonymization. Source code, cleaned metadata, taxonomy, and SHA-256 manifests (\texttt{reproducibility\_manifest.json}) are maintained at \url{https://github.com/NCKH-LongT/LiemWhisper}, while raw WAV files remain access-controlled.
+
+\section{Conclusions}
+LiemWhisper demonstrates that an auditable, training-light multi-evidence post-recognition framework can restore embedded English technical terminology inside Vietnamese matrix speech without retraining acoustic weights or degrading native Vietnamese fluency. Combining frozen Whisper-Small (Stage~1), unit-sphere 4-head cross-attention contrastive scoring (Stage~2), and deterministic VN--EN G2P, category-anchored TF-IDF context, batched Whisper-Tiny acoustic verification, 1D MWIS span arbitration, and selective prompting gating (Stage~3) increases speaker-disjoint \texttt{clean\_gold} ($N=235$) End-to-End Term-Category F1 from 43.92\% to 81.72\% zero-alias, 82.50\% unified, and 87.23\% with \texttt{Hybrid B1 + Selective Gate} (28.46\% WER, 3.33\% HCR, $p_{\mathrm{holm}}=0.0045$), with 0.00\% FIR on neutral Vietnamese text and CPU real-time Tiny-backbone operation.
+
+\section*{Acknowledgment}
+The authors thank FPT University, Ho Chi Minh Campus, for academic supervision and research infrastructure support during this undergraduate capstone project (Group Gehihi, Information Technology Sub-committee), and gratefully acknowledge all participating students who contributed consented speech recordings.
 
 \bibliographystyle{IEEEtran}
 \bibliography{Bib_references}
+
+\appendices
+
+\section{Extended Methodological Details}
+\label{app:methods}
+
+\begin{table}[htbp]
+\centering
+\caption{Paradigm Comparison Between Existing Bilingual/Contextual ASR Approaches and LiemWhisper}
+\label{tab:paradigm_matrix}
+\scriptsize
+\setlength{\tabcolsep}{3.8pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}p{2.7cm}p{2.0cm}p{2.1cm}p{2.1cm}p{2.1cm}p{2.5cm}@{}}
+\toprule
+\textbf{Paradigm / Works} & \textbf{Acoustic Backbone} & \textbf{Code-Switch Support} & \textbf{Open-Vocabulary Mechanism} & \textbf{Hallucination / HCR Gate} & \textbf{Verification Basis} \\
+\midrule
+Frozen Multilingual / VN ASR \cite{radford2023robust,le2024phowhisper,vu2026vietnamese} & Whisper / PhoWhisper & Partial or poor (VN bias drops EN) & None; static decoding vocabulary & N/A (uncorrected baseline) & Decoder token priors only \\
+Glossary Prompting \cite{peng2023prompting,shin2022learning} & Frozen Whisper & Moderate (prompt-induced) & Text prompt string concatenation & None (unconstrained prompt drift) & Language model prompt attention \\
+Neural Contextual Biasing \cite{pundak2018clas,sun2021tcpgen,li2024cbwhisper,mittal2025recast} & Jointly trained / LoRA ASR & Strong with paired CS data & Pointer net or bias cross-attention & Learned bias gate & Encoder--decoder acoustic attention \\
+Post-ASR Neural EC \cite{ma2023generative,chen2023hyporadise,raffel2020exploring,hu2022lora} & Frozen ASR + T5/LLM & Weak if tokenizer drops diacritics & Free-form autoregressive generation & None unless reranked separately & Text-only transcript priors \\
+Audio--Text Contrastive KWS \cite{radford2021clip,elizalde2023clap,ao2022speecht5,johnson2021faiss} & Dual frozen/tuned encoders & Utterance-level alignment & Joint cosine embedding / index & Similarity threshold only & Global audio--text cosine score \\
+\textbf{LiemWhisper (Proposed)} & \textbf{Frozen Whisper-Small + Tiny Verifier} & \textbf{L1--L2 VN--EN phonetics + category ctx} & \textbf{Unit-Sphere Stage~2 + G2P + 3-gram Index} & \textbf{Val-calibrated logistic + 1D MWIS + B1 Gate} & \textbf{Fused Lexical, Phonetic, Context, Contrastive, \& Batched Acoustic LL} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Validation-Calibrated \texttt{EvidenceRanker} Weights Fitted on \texttt{val\_clean} ($N=304$)}
+\label{tab:calibrated_weights}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+\textbf{Feature Weight / Statistic} & \textbf{Zero-Alias} & \textbf{Full Unified} & \textbf{Signal Role} \\
+\midrule
+Contextual TF-IDF ($w_{\mathrm{ctx}}$) & +8.6644 & +8.6307 & Domain semantic grounding \\
+Weighted Phonetic ($w_{\mathrm{phon}}$) & +6.4003 & +6.4968 & VN--EN G2P / coda tolerance \\
+Contrastive Prior ($w_{\mathrm{ctrl}}$) & +3.0720 & +2.9865 & Stage~2 cross-attention cosine score \\
+Lexical Token-Sort ($w_{\mathrm{lex}}$) & +1.4334 & +1.3239 & Surface character alignment \\
+Top-2 Margin ($w_{\mathrm{margin}}$) & +1.3122 & +1.3197 & Disambiguates near-homophones \\
+Acoustic LL Delta ($w_{\mathrm{acoust}}$) & +1.2422 & +1.2559 & CT2 Whisper-Tiny log-prob check \\
+Intercept ($b$) & $-8.0322$ & $-8.0329$ & High threshold base bias \\
+\midrule
+Candidate Spans (Positives) & 3,337 (2,142) & 3,339 (2,146) & Balanced Logistic Regression \\
+Val Acoustic Cache Hit & 99.96\% (5,665 / 5,667) & 100.00\% (5,669 / 5,669) & Cache query hits / total queries \\
+Val F1 / Cat Macro-F1 (\%) & 86.01 / 86.90 & 86.14 / 87.04 & At $\tau^*=0.45$ ($\tau_{\mathrm{single}}=0.57$) \\
+Val HCR / CSR / Net Gain & 9.76 / 60.46 / +155 & 9.76 / 60.84 / +156 & Safety cap $\le 10.0\%$ Val HCR \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{algorithm}[htbp]
+\caption{Unified Stage 2--3 Inference and 1D MWIS Span Selection}
+\label{alg:unified_inference}
+\begin{algorithmic}[1]
+\REQUIRE Audio $x(t)$, baseline transcript $y_{\mathrm{raw}}$, glossary $\mathcal{V}$, Stage~2 Cross-Attention model $f_{\mathrm{CA}}$, calibrated ranker $\Theta$, thresholds $(\tau, \tau_{\mathrm{single}})$
+\ENSURE Safe transcript $y_{\mathrm{final}}$, accepted terms $\mathcal{M}$
+\STATE Extract Whisper-Tiny CT2 acoustic encoding $E_x \leftarrow \mathrm{CT2.encode}(x)$ once (if live acoustic scoring is triggered)
+\STATE Scan $n$-gram spans $w_i$ ($1 \le n \le 5$) in $y_{\mathrm{raw}}$ via \texttt{PhoneticInvertedIndex} ($\le 32$ hits per span); filter by $0.4\,\simlex + 0.6\,\simphon \ge 0.45$ and retain top-$K$ ($K=2$) candidates per span
+\STATE Query Stage~2 $f_{\mathrm{CA}}$ over 64 uniform Whisper-Tiny frames and bare T5-Small embeddings for unique Stage~3 candidate terms $\to$ raw unit-sphere cosines $\sctrl(x, c_k)$
+\STATE Prune exact matches ($\to P_{\mathrm{accept}}=1.0$) and candidates whose max-optimistic probability falls below $\tau_{\mathrm{eff}}$
+\STATE Batch-evaluate remaining acoustic deltas $\dacoust$ via chunked \texttt{CT2.align(E\_x, ...)} ($\text{batch}\le 16$)
+\STATE $\mathcal{C} \leftarrow \emptyset$
+\FOR{each candidate $(w_i, c_k)$}
+    \STATE Compute $P_{\mathrm{accept}}$ via calibrated $\Theta$ and $\tau_{\mathrm{acoust}}(L_{\mathrm{words}})$ veto penalty
+    \STATE Let $\tau_{\mathrm{eff}} = \tau_{\mathrm{single}}$ if $L_{\mathrm{words}}=1$ else $\tau$
+    \IF{$P_{\mathrm{accept}} \ge \tau_{\mathrm{eff}}$}
+        \STATE Add $(w_i, c_k, U(w_i,c_k))$ to $\mathcal{C}$
+    \ENDIF
+\ENDFOR
+\STATE $\mathcal{M} \leftarrow \mathrm{SolveMWIS\_1D\_DP}(\mathcal{C})$ \COMMENT{Non-overlapping maximum utility}
+\STATE $y_{\mathrm{final}} \leftarrow \mathrm{ApplyNonOverlappingEdits}(y_{\mathrm{raw}}, \mathcal{M})$
+\RETURN $y_{\mathrm{final}}, \mathcal{M}$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{algorithm}[htbp]
+\caption{Hybrid B1 Selective Gate with Acoustic Veto}
+\label{alg:hybrid_gate}
+\begin{algorithmic}[1]
+\REQUIRE Unprompted $y_{\mathrm{raw}}$ (tokens $b_{0\text{-seq}}$), prompted $y_{\mathrm{B1}}$ (tokens $b_{1\text{-seq}}$), glossary $\mathcal{V}$, acoustic scorer $\mathrm{CT2}$
+\ENSURE Filtered transcript $y_{\mathrm{gated}}$ passed to Algorithm~\ref{alg:unified_inference}
+\STATE Align word sequences $(b_{0\text{-seq}}, b_{1\text{-seq}})$ via \texttt{SequenceMatcher}; detect glossary spans $(s, e, c_k)$ in $b_{1\text{-seq}}$
+\STATE Track unprompted term multiset counts $C_{\mathrm{B0}}$ via \texttt{ExactMatchingBaseline}
+\FOR{each glossary span $(s, e, c_k)$ in $b_{1\text{-seq}}$}
+    \IF{$C_{\mathrm{B0}}[c_k] > 0$}
+        \STATE $C_{\mathrm{B0}}[c_k] \leftarrow C_{\mathrm{B0}}[c_k] - 1$; keep canonical $c_k$
+    \ELSE
+        \STATE Map span $(s, e)$ via opcodes to $b_0 \leftarrow b_{0\text{-seq}}[i_1:i_2]$; compute $\simphon(b_0, c_k)$ (plus $\pm 15$-word fallback), $\simctx(y_{\mathrm{B1}}, c_k)$, and $\dacoust$
+        \IF{$(\simphon < 0.52 \land \simctx < 0.28)$ \OR $\simphon < 0.42$ \OR $\dacoust < -0.25$}
+            \STATE Replace $(s, e)$ with unprompted $b_0$ \COMMENT{Veto ungrounded glossary insertion}
+        \ELSE
+            \STATE Keep canonical $c_k$ \COMMENT{Retain grounded prompt rescue}
+        \ENDIF
+    \ENDIF
+\ENDFOR
+\STATE Construct $y_{\mathrm{gated}}$ preserving non-glossary $b_{1\text{-seq}}$ words and gated glossary replacements
+\RETURN $\mathrm{Algorithm~\ref{alg:unified_inference}}(x, y_{\mathrm{gated}}, \mathcal{V})$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Audited Corpus and Taxonomy Breakdown}
+\label{app:dataset}
+
+\begin{table}[htbp]
+\centering
+\caption{Audited Partition Statistics, Speaker Counts, and Acoustic Breakdown (\texttt{gold\_with\_asr\_v2\_clean.csv}, 2,096 Rows / 7.77~h)}
+\label{tab:corpus_audit}
+\footnotesize
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Attribute / Tier} & \textbf{Train} & \textbf{Val} & \textbf{Test} & \textbf{Total} \\
+\midrule
+Total Recordings & 1,543 & 308 & 245 & 2,096 \\
+Disjoint Speakers & 98 & 20 & 18 & 136 \\
+\midrule
+\texttt{clean\_gold} & 1,429 & 304 & 235 & 1,968 \\
+\texttt{corrupted\_empty\_label\_excluded} & 81 & 1 & 6 & 88 \\
+\texttt{pending\_review\_flagged} & 33 & 3 & 4 & 40 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Annotation Provenance}} \\
+Single Annotator A & 663 & 134 & 101 & 898 \\
+Single Annotator B & 657 & 130 & 110 & 897 \\
+Double-Annotated Consensus & 190 & 41 & 29 & 260 \\
+Pending / Adjudicated QC & 33 & 3 & 5 & 41 \\
+\midrule
+\multicolumn{5}{@{}l}{\textit{Acoustic Quality Conditions}} \\
+Normal & 1,365 & 276 & 208 & 1,849 \\
+Noisy & 107 & 29 & 27 & 163 \\
+Muffled / Truncated / Clipped / Low Vol.\ / Unintell. & 71 & 3 & 10 & 84 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Canonical 253-Term Glossary Taxonomy Across Eight Technical Categories (\texttt{glossary\_taxonomy\_v1.json})}
+\label{tab:taxonomy}
+\footnotesize
+\setlength{\tabcolsep}{8pt}
+\begin{tabular}{@{}lrc@{}}
+\toprule
+\textbf{Category Name} & \textbf{Canonical Terms} & \textbf{Role in \texttt{clean\_gold} ($N=1{,}968$)} \\
+\midrule
+Software Architecture and Security & 101 & Open-vocab distractors \\
+Machine Learning and Data Engineering & 46 & Open-vocab distractors \\
+Testing Levels and Types & 29 & Populated gold targets + distractors \\
+Quality and Metrics & 21 & Populated gold targets + distractors \\
+Audio and Speech Processing & 20 & Open-vocab distractors \\
+Supporting Processes and Tools & 15 & Populated gold targets + distractors \\
+Testing Techniques & 11 & Populated gold targets + distractors \\
+Testware & 10 & Populated gold targets + distractors \\
+\midrule
+\textbf{Total Canonical Glossary Terms} & \textbf{253} & \textbf{24 active gold targets; 229 distractors} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Additional Experimental Figures, Controls, and Qualitative Analysis}
+\label{app:results}
+
+\begin{table}[htbp]
+\centering
+\caption{Two-Sided Speaker-Clustered Bootstrap ($B=2{,}000$, 18 Speakers) with Holm--Bonferroni Correction on \texttt{clean\_gold} ($N=235$)}
+\label{tab:bootstrap_sig}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Comparison} & \textbf{$\Delta$ F1 (Cand$-$Base, \%)} & \textbf{95\% CI} & \textbf{$p_{\mathrm{holm}}$ (F1)} & \textbf{WER Red.\ (Base$-$Cand, \%)} & \textbf{$p_{\mathrm{holm}}$ (WER)} \\
+\midrule
+\texttt{P\_Full vs B0} & +38.58 & [+30.99, +46.31] & 0.004498 & +3.53 & 0.004498 \\
+\texttt{P\_Full vs B1} & +7.93 & [+4.01, +12.41] & 0.004498 & $-0.57$ & 0.080460 (n.s.) \\
+\texttt{P\_Full vs B2} & +14.91 & [+10.82, +19.54] & 0.004498 & +3.53 & 0.004498 \\
+\texttt{P\_Full vs B3\_T5} & +41.18 & [+34.12, +48.71] & 0.004498 & +48.98 & 0.004498 \\
+\texttt{P\_ZeroAlias vs B0} & +37.80 & [+30.37, +45.30] & 0.004498 & +3.50 & 0.004498 \\
+\texttt{Hybrid vs B0} & +43.31 & [+35.41, +51.76] & 0.004498 & +4.93 & 0.004498 \\
+\texttt{Hybrid vs B1} & +12.66 & [+8.83, +17.34] & 0.004498 & +0.83 & 0.004498 \\
+\texttt{Pho\_P vs B0\_Pho} & +51.09 & [+45.82, +55.98] & 0.004498 & +3.98 & 0.004498 \\
+\texttt{Pho\_P vs P\_Full} & $-29.66$ & [$-33.58, -26.01$] & 0.004498 & $-5.58$ & 0.004998 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/fig_hybrid_calibration_tradeoff.pdf}
+    \caption{(a) Validation threshold sweep on \texttt{val\_clean} ($N=304$), illustrating \texttt{P (Full Unified)} vs.\ \texttt{P (Zero-Alias)} F1, CSR, and HCR against the $\le 10.0\%$ safety cap ($\tau^*=0.45$). (b) Safety--Effectiveness Pareto trade-off across all nine systems on \texttt{clean\_gold} ($N=235$), showing \texttt{Hybrid B1 + Selective Gate} anchoring the upper-left corner (87.23\% F1, 3.33\% HCR, 28.46\% WER) with both \texttt{P} markers distinguishable at 3.33\% HCR.}
+    \label{fig:hybrid_tradeoff}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Full $N=245$ CPU Latency (\texttt{Whisper-Tiny CT2 int8, beam=1}) and Long-Form Lecture Benchmark}
+\label{tab:latency_longform}
+\footnotesize
+\setlength{\tabcolsep}{8pt}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Pipeline / Component} & \textbf{Mean Time (ms)} & \textbf{E2E Tiny RTF} \\
+\midrule
+Whisper-Tiny CT2 \texttt{int8} ASR Backbone (12.83~s audio) & 3,742.56 & 0.3007 \\
+\texttt{B2}: Lexical Fuzzy Matching (Post) & 15.17 & --- \\
+\texttt{B3-T5}: NeuralErrorCorrector T5-LoRA (Post) & 1,880.40 & --- \\
+\texttt{P-Fast} (No Acoustic Verifier, Post) & 45.38 & 0.3043 \\
+\texttt{P-Full (Cached Acoustic, Post)} & 44.39 & --- \\
+\texttt{Hybrid B1 + Gate (Cached, Post)} & 48.50 & --- \\
+\textbf{\texttt{P-Full (Uncached Live Acoustic, Post)}} & \textbf{971.12} & \textbf{0.3774} ($p_{95}=0.6999$) \\
+$\hookrightarrow$ Batched Acoustic Verifier Only & 927.55 & --- \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Long-Form Validation (\texttt{REC\_0241..REC\_0257}: 236.22~s, 12 Chunks)}} \\
+End-to-End \texttt{LongFormLectureProcessor} & 39,730 ms & \textbf{0.1682} \\
+\multicolumn{3}{@{}l}{\quad Emits non-empty WebVTT \& MD; 8 batch align calls; 4/21 terms (\texttt{beam=1} Tiny)} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/fig_retrieval_recall.pdf}
+    \caption{(a) Leakage-free Stage~2 unseen-term retrieval on 38 held-out speakers (12 unseen terms, zero speaker/term overlap), showing \texttt{CrossAttentionContrastiveModel} reaching 52.5\% Set~B R@5 alongside the oracle \texttt{Text Prompt Prior} caveat. (b) End-to-end Term-Category F1 vs.\ Harmful Correction Rate (HCR) across all nine evaluated systems on audited \texttt{clean\_gold} ($N=235$).}
+    \label{fig:retrieval_recall}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Synthetic Text-Only Negative Control (\texttt{No-Term 100}, \texttt{audio\_path=None}) and Co-Author Controlled Pilot (\texttt{S01}/\texttt{S02})}
+\label{tab:noterm_and_pilot}
+\footnotesize
+\setlength{\tabcolsep}{6pt}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\multicolumn{5}{@{}l}{\textbf{Part A: No-Term 100 Synthetic Text-Only Control ($N=100$, Zero Glossary Terms, \texttt{audio\_path=None})}} \\
+\textbf{System} & \textbf{FIR (\%)} & \textbf{WER (\%)} & \textbf{CER (\%)} & \textbf{Spurious Edits} \\
+\midrule
+\texttt{B0\_Raw\_Input} & \textbf{0.0} & \textbf{0.69} & \textbf{0.65} & 0 \\
+\texttt{B2\_Lexical\_Fuzzy} & \textbf{0.0} & \textbf{0.69} & \textbf{0.65} & 0 \\
+\texttt{B3\_T5\_LoRA} & 2.0 & 119.98 & 61.83 & 2 (\texttt{NT\_019}, \texttt{NT\_054}) \\
+\texttt{P\_Default} (Uncalibrated) & 2.0 & 0.96 & 0.90 & 2 (\texttt{NT\_027}, \texttt{NT\_046}) \\
+\texttt{P\_ZeroAlias\_ValCal} & \textbf{0.0} & \textbf{0.69} & \textbf{0.65} & \textbf{0} \\
+\texttt{P\_FullUnified\_ValCal} & \textbf{0.0} & \textbf{0.69} & \textbf{0.65} & \textbf{0} \\
+\texttt{Hybrid\_ValCal\_Control} (\texttt{b0=b1}) & \textbf{0.0} & \textbf{0.69} & \textbf{0.65} & \textbf{0} \\
+\midrule
+\multicolumn{5}{@{}l}{\textbf{Part B: Co-Author Controlled Pilot ($N=200$: \texttt{S01} 100, \texttt{S02} 100; Base 18.5\%, WER 7.00\%)}} \\
+\textbf{Regime / Speaker} & \textbf{Acc (\%)} & \textbf{CSR (\%)} & \textbf{$\mathrm{HCR}_{\mathrm{all}} / \mathrm{HCR}_{\mathrm{utt}}^\dagger$} & \textbf{WER (RER \%)} \\
+\midrule
+Zero-Alias \texttt{S01} ($n=100$) & 86.0 & 82.05 & 5.00 / 9.09 & 3.00 (53.76) \\
+Zero-Alias \texttt{S02} ($n=100$) & 79.0 & 75.29 & 1.00 / 0.00 & 4.01 (46.51) \\
+Zero-Alias Combined & 82.5 & 78.53 & 3.00 / 5.41 & 3.51 (49.88) \\
+Curated Aliases \texttt{S01} & 97.0 & 96.15 & 4.00 / 9.09 & 2.13 (67.20) \\
+Curated Aliases \texttt{S02} & 98.0 & 97.65 & 0.00 / 0.00 & 2.51 (66.51) \\
+Curated Combined & \textbf{97.5} & \textbf{96.93} & \textbf{2.00 / 5.41} & \textbf{2.32 (66.83)} \\
+\bottomrule
+\multicolumn{5}{@{}l@{}}{\scriptsize $^\dagger\mathrm{HCR}_{\mathrm{utt}}$ counts any WER degradation on 37 baseline-correct utterances ($2/37=5.41\%$); strict term-set \texttt{SafetyMetricsEvaluator} logs $1/37=2.70\%$.}
+\end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/fig_student_benchmark.pdf}
+    \caption{Controlled ablation and negative-control verification. (a)--(b) Co-author \texttt{200-sent} (\texttt{S01} and \texttt{S02}, 100 utterances each) showing exact-match term accuracy, CSR, WER reduction, and unified $\mathrm{HCR}_{\mathrm{all}}$. (c) \texttt{No-Term 100} synthetic text-only control confirming 0.0\% FIR across all three validation-calibrated LiemWhisper configurations.}
+    \label{fig:student_benchmark}
+\end{figure}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{Figures/fig_phonetic_gating.pdf}
+    \caption{(a) Symmetric maximum window phonetic similarity across all 253 canonical terms, demonstrating heavy lexical-phonetic overlap across corrupted ($n=163$), native context ($n=200$), and \texttt{No-Term 100} ($n=100$) sets. (b) Empirical classification of L1--L2 loanword corruptions across 163 corrupted spans.}
+    \label{fig:phonetic_gating}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{Verbatim Qualitative Comparison Across Audited \texttt{clean\_gold} Utterances (\texttt{SPK\_018}, \texttt{qualitative\_error\_analysis.json})}
+\label{tab:qualitative_examples}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lp{2.8cm}p{3.2cm}p{3.5cm}p{3.8cm}@{}}
+\toprule
+\textbf{ID} & \textbf{Gold Terms} & \textbf{\texttt{B0} / \texttt{B1}} & \textbf{\texttt{B3-T5} / \texttt{PhoWhisper+P}} & \textbf{\texttt{P (Full)} / \texttt{Hybrid Gate}} \\
+\midrule
+\texttt{REC\_0241} & \textit{equivalence partitioning}, \textit{test case} & \texttt{B0}: \textit{``We've added a titillation ... \vn{tết cay}''}; \texttt{B1}: drops opening term, keeps \textit{``\vn{tết cay}''} & \texttt{B3-T5}: strips diacritics (\textit{``\vn{chi tp d liu u vào ... tt cay}''}); \texttt{Pho+P}: rescues \textbf{Test Case} & Both rescue \textbf{Test Case}; miss severe upstream drift \textit{``We've added a titillation''} \\
+\texttt{REC\_0242} & \textit{boundary value analysis}, \textit{test case} & \texttt{B0}: \textit{``Borrowing value analysis ... TedKai''}; \texttt{B1}: keeps both lowercase & \texttt{B3-T5}: \textit{``\vn{tp trung kim th ti các giá tr Being}''}; \texttt{Pho+P}: \textit{``vali valiola ... \textbf{Test Case}''} & \texttt{P Full}: rescues \textbf{Boundary Value Analysis}; \texttt{Hybrid}: rescues \textbf{BOTH} terms \\
+\texttt{REC\_0243} & \textit{decision table testing}, \textit{boundary value analysis} & \texttt{B0}: \textit{``recent table testing ... battery value and elit''}; \texttt{B1}: \textbf{Regression Table Testing} & \texttt{B3-T5}: \textit{``Ta s dng recent table testing ... dosage nghip b''}; \texttt{Pho+P}: \textit{``ri Sanity Testing ... Boundary Value Analysis''} & \texttt{P Full}: rescues \textbf{Decision Table Testing}; \texttt{Hybrid}: overwrites \texttt{B1} drift and recovers \textbf{BOTH} terms \\
+\texttt{REC\_0248} & \textit{test plan}, \textit{test suite}, \textit{test case} & \texttt{B0}: \textit{``\vn{Tiếp lan} ... \vn{Tết Suy} ... \vn{kết tích cây}''}; \texttt{B1}: rescues \textbf{Test Plan} & \texttt{B3-T5}: \textit{``\vn{Tip lan là ti liu ... Tt Suy}''}; \texttt{Pho+P}: rescues \textbf{Test Suite} and \textbf{Test Case} & Both rescue \textbf{Test Plan} and \textbf{Test Suite} (miss clipped \textit{``\vn{kết tích cây}''}) \\
+\texttt{REC\_0249} & \textit{requirement traceability matrix}, \textit{test case} & \texttt{B0}: \textit{``\vn{rửa ngoài mình chắc} ability magic ... \vn{cạch cạch cây}''}; \texttt{B1}: similar drift & \texttt{B3-T5}: hallucinates \textit{``Firewall''} + diacritic loss; \texttt{Pho+P}: \textit{``\vn{rủi quảng mình gia bia li ti mai trích}''} & Both rescue exact 3-word compound \textbf{Requirement Traceability Matrix} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 \end{document}

@@ -1,181 +1,323 @@
 {
-  "status": "reproducibility package prepared",
+  "status": "q3_reproducible_manifest_verified",
   "environment": {
     "os": "Windows-10-10.0.26300-SP0",
     "python_version": "3.10.20",
     "pytorch_version": "2.14.1+cpu",
     "transformers_version": "5.20.2",
     "faiss_version": "1.15.1",
+    "ctranslate2_version": "4.8.3",
+    "faster_whisper_version": "1.2.1",
+    "scikit_learn_version": "1.7.2",
+    "rapidfuzz_version": "3.14.5",
+    "matplotlib_version": "3.10.9",
     "cuda_available": false,
     "cuda_device": "None (CPU inference)",
     "random_seed": 42,
     "torch_deterministic_flag": true
   },
   "model_hyperparameters": {
-    "audio_encoder": "openai/whisper-tiny (frozen, d=384)",
-    "audio_pooling": "Mean over sequence frames [T, 384] -> [384]",
-    "audio_projection_head": "Linear(384 -> 256)",
-    "text_encoder": "google-t5/t5-small (frozen encoder, d=512)",
-    "text_pooling": "Mean over token sequence [S, 512] -> [512]",
-    "text_projection_head": "Linear(512 -> 256)",
-    "normalization": "L2 unit-sphere normalization (dim=256)",
-    "loss_function": "Supervised Audio-to-Text Prototype Classification Loss (tau=0.07)",
-    "optimizer": "AdamW (lr=1e-4, weight_decay=1e-2)",
-    "batch_size": 32,
-    "epochs": 30
+    "stage1_asr_backbone": "openai/whisper-small (frozen, language='vi')",
+    "stage2_audio_encoder": "openai/whisper-tiny (frozen, active prefix T_act=64 frames, d=384)",
+    "stage2_text_encoder": "T5-Small encoder with validated project tokenizer (d=512)",
+    "stage2_projection_head": "2-layer MLP: Linear(in->512) -> LayerNorm -> GELU -> Dropout(0.1) -> Linear(512->256) + L2 unit norm",
+    "stage2_cross_attention": "4-head term-conditioned cross-attention over [B, 64, 384] + residual mean pooling",
+    "stage2_temperature": "Learnable log-scale exp(tau).clamp(1e-4, 100.0) initialized at ln(1/0.07), multiplied live without detach",
+    "stage2_loss_functions": {
+      "E0_ProtoCE": "Multi-positive prototype cross-entropy over active training terms",
+      "E0_HardNeg_Reg": "ProtoCE + hard-negative margin (w_hn=2.0, top_k=3) + T5 geometry loss",
+      "CrossAttentionContrastiveModel": "Cross-attention pooling + HardNeg + Geometry regularization"
+    },
+    "stage2_training": {
+      "optimizer": "AdamW",
+      "lr": 0.0008,
+      "batch_size": 32,
+      "epochs_dual": 40,
+      "epochs_cross_attn": 35,
+      "seed": 42
+    },
+    "stage3_acoustic_verifier": "Whisper-Tiny (39M) Acoustic Verifier (CTranslate2 int8)",
+    "stage3_contrastive_arch": "CrossAttentionContrastiveModel",
+    "stage3_top_k_rerank": 2,
+    "stage3_calibration_split": "val_clean (N=304)",
+    "stage3_selected_thresholds": {
+      "tau_multi_word": 0.45,
+      "tau_single_word": 0.57
+    },
+    "stage3_learned_weights_P_Full": {
+      "w_lex": 1.3239,
+      "w_phon": 6.4968,
+      "w_acoust": 1.2559,
+      "w_ctx": 8.6307,
+      "w_margin": 1.3197,
+      "w_contrastive": 2.9865,
+      "bias": -8.0329
+    },
+    "stage3_learned_weights_P_ZeroAlias": {
+      "w_lex": 1.4334,
+      "w_phon": 6.4003,
+      "w_acoust": 1.2422,
+      "w_ctx": 8.6644,
+      "w_margin": 1.3122,
+      "w_contrastive": 3.072,
+      "bias": -8.0322
+    }
   },
   "faiss_index_specification": {
     "index_type": "IndexFlatIP",
     "metric": "METRIC_INNER_PRODUCT (Cosine Similarity on L2-normalized vectors)",
     "dimension": 256,
-    "vocabulary_size": 24,
-    "alphabetical_order": [
+    "full_glossary_taxonomy_terms": 253,
+    "stage2_clean_seen_terms": [
       "Boundary Value Analysis",
-      "Bug Report",
-      "Code Coverage",
       "Confirmation Testing",
       "Decision Table Testing",
-      "Defect Life Cycle",
-      "Equivalence Partitioning",
       "Functional Testing",
       "Integration Testing",
-      "Load Testing",
-      "Non Functional Testing",
-      "Priority",
+      "Non-functional Testing",
       "Regression Testing",
-      "Requirement Traceability Matrix",
-      "Sanity Testing",
-      "Severity",
-      "Smoke Testing",
-      "Statement Coverage",
-      "Stress Testing",
       "System Testing",
       "Test Case",
       "Test Plan",
       "Test Suite",
       "Unit Testing"
     ],
-    "unseen_terms_6": [
+    "stage2_clean_unseen_terms": [
       "Bug Report",
       "Code Coverage",
+      "Defect Life Cycle",
       "Equivalence Partitioning",
       "Load Testing",
+      "Priority",
+      "Requirement Traceability Matrix",
+      "Sanity Testing",
+      "Severity",
+      "Smoke Testing",
       "Statement Coverage",
       "Stress Testing"
     ],
-    "train_terms_18": [
-      "Boundary Value Analysis",
-      "Confirmation Testing",
-      "Decision Table Testing",
-      "Defect Life Cycle",
-      "Functional Testing",
-      "Integration Testing",
-      "Non Functional Testing",
-      "Priority",
-      "Regression Testing",
-      "Requirement Traceability Matrix",
-      "Sanity Testing",
-      "Severity",
-      "Smoke Testing",
-      "System Testing",
-      "Test Case",
-      "Test Plan",
-      "Test Suite",
-      "Unit Testing"
-    ]
+    "stage2_speaker_overlap_train_eval": 0,
+    "stage2_term_overlap_train_unseen": 0
   },
   "source_scripts_integrity": {
+    "alignment_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/alignment.py",
+      "sha256": "14aa01738c6fe8c6f9a8813c32692bddd2771ebe89778919048af8a8ab264acf",
+      "size_bytes": 6803
+    },
     "open_vocab_contrastive_py": {
       "path": "Liem/LiemWhisper/research/src/liemwhisper/open_vocab_contrastive.py",
-      "sha256": "1fc94189af0693eadb4c2dbb4e0b99a277fb252f12864e8b7f4479b21314b10f",
-      "size_bytes": 6816
+      "sha256": "32dc787a511b4ff5508e10b43347e628ee419d308fe02c5c1fe4bb0cbe48b6d9",
+      "size_bytes": 14745
     },
-    "train_contrastive_matcher_py": {
-      "path": "Liem/LiemWhisper/research/src/liemwhisper/train_contrastive_matcher.py",
-      "sha256": "01cac3441f62a9e6e878ab35b1a065b8cc45f4ddbcd9ae87c306e4944649bb4c",
-      "size_bytes": 4605
+    "candidate_ranking_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/candidate_ranking.py",
+      "sha256": "6154ba7b6b1b309b1b1794ada948986b264fba6daaf24c60665b8734bf713054",
+      "size_bytes": 115323
     },
-    "evaluate_unseen_retrieval_py": {
-      "path": "Liem/LiemWhisper/research/src/liemwhisper/evaluate_unseen_retrieval.py",
-      "sha256": "d9f17b9cedcbad642fe5e3a008507f507c9688c0c6ecd6a0840667d04a52cbdc",
-      "size_bytes": 7845
+    "evaluation_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/evaluation.py",
+      "sha256": "c3d19632aeccafd900116f6ae8228f47e53b02a44179e51a06aac582231c5792",
+      "size_bytes": 35318
+    },
+    "baselines_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/baselines.py",
+      "sha256": "05dbf46598048e7bc56789699a717e639e14479ed15b997ea021aa7974bff08a",
+      "size_bytes": 12032
+    },
+    "neural_corrector_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/neural_corrector.py",
+      "sha256": "b773ba77af8c1a6e4c09cb9d586ab86a3ea32bb021cfe0655442655924df3066",
+      "size_bytes": 6626
+    },
+    "long_audio_processor_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/long_audio_processor.py",
+      "sha256": "ebae3c77076e04da8e570c5da5b6f5cc7cb7cf8e45b6cc6e7ad7a5f37aa08065",
+      "size_bytes": 18906
+    },
+    "active_learning_py": {
+      "path": "Liem/LiemWhisper/research/src/liemwhisper/active_learning.py",
+      "sha256": "9bae00ec7f35ac20195c15e0aef6831492f0392b15a7f0b4ecb033670b7cbbed",
+      "size_bytes": 11764
     },
     "web_demo_py": {
       "path": "Liem/LiemWhisper/research/src/liemwhisper/web_demo.py",
-      "sha256": "2f8d0fd5025a5bb93eb8fa7e5523751a38dcc251d240c576388bbf5c2d452a47",
-      "size_bytes": 52655
+      "sha256": "8f98391ac5254527ee62fb653613d028d73675e735c977d971b240eb01210045",
+      "size_bytes": 57781
     },
-    "audit_e1_deep_review_py": {
-      "path": "scratch/audit_e1_deep_review.py",
-      "sha256": "2552ba12bda41b0dd29a0af825d8aa54026fd48d8a5e6a7bd3abb6abea81db17",
-      "size_bytes": 19458
+    "clean_dataset_for_q3_py": {
+      "path": "Liem/LiemWhisper/research/scripts/clean_dataset_for_q3.py",
+      "sha256": "1ca4233ebf69ecfff1533b9987b2e4762e4f376b9bb87d6c3b29eb9b012a7ba7",
+      "size_bytes": 36187
     },
-    "run_rigorous_tests_py": {
-      "path": "scratch/run_rigorous_tests.py",
-      "sha256": "b56ea2104f44bdf2f81aba9d842aa57d932f122a8aafd5569bcb21e05be13be5",
-      "size_bytes": 3251
+    "train_hardneg_and_crossattn_py": {
+      "path": "Liem/LiemWhisper/research/scripts/train_hardneg_and_crossattn.py",
+      "sha256": "3d95ecb61d8b96439981050775169ed76cfec6d9df98f86c39f9c6c6aa9a2aae",
+      "size_bytes": 37951
     },
-    "run_prompt_only_baseline_py": {
-      "path": "scratch/run_prompt_only_baseline.py",
-      "sha256": "4255c8270e5e200a8bce59e0ec93645bcae85d7f3950e6247c7542b76cfc25c5",
-      "size_bytes": 3632
+    "run_q3_master_benchmark_py": {
+      "path": "Liem/LiemWhisper/research/scripts/run_q3_master_benchmark.py",
+      "sha256": "fe2e5bce0121cb469c39ec0dd4270ba109ea651f121db219e3a6a46718c42525",
+      "size_bytes": 77867
+    },
+    "run_full_paper_audit_py": {
+      "path": "Liem/LiemWhisper/research/scripts/run_full_paper_audit.py",
+      "sha256": "656d40331a28e7f41d2841b264987905837db34d03d8c0b869ba35ad84bbbee3",
+      "size_bytes": 31711
+    },
+    "generate_academic_charts_py": {
+      "path": "Liem/LiemWhisper/scripts/generate_academic_charts.py",
+      "sha256": "56156351e7349a793d0c40ed1e97c161fbfe7f591daab1d36fcd62551a6a0e0d",
+      "size_bytes": 35913
+    },
+    "tool_backend_main_py": {
+      "path": "Liem/LiemWhisper/tool/backend/app/main.py",
+      "sha256": "79e80249d0bad5d93da91322a1c853cbe7d18e3489f9c91bd002d0d31770ce8f",
+      "size_bytes": 68045
+    },
+    "deploy_hf_app_py": {
+      "path": "Liem/LiemWhisper/tool/deploy_hf_docker/app.py",
+      "sha256": "1f3bda00b2adc17cccfb21a87a17f3e25c77fb171a5e8c1676e55768616f7a37",
+      "size_bytes": 17056
     }
   },
   "data_artifacts_integrity": {
-    "checkpoint_e0": {
-      "path": "Data/models/contrastive_open_vocab/best_contrastive_model.pt",
-      "sha256": "5b38a183d539b7009bdb32f93b80ca7f83ca7c133ecebebea90e644ab7a896d6",
-      "size_bytes": 2903577
+    "glossary_taxonomy_v1": {
+      "path": "Data/glossary_taxonomy_v1.json",
+      "sha256": "57bd75aa9641965dbd4cfcb1539d989a9668d776e4af810141b3ec347187ef6c",
+      "size_bytes": 8980
     },
-    "checkpoint_e1b": {
-      "path": "Data/models/e1b_span_model.pt",
-      "sha256": "51231848fec10084cec17e1819aef876910a17961de9a776ed416a37e0fb7511",
-      "size_bytes": 2903485
-    },
-    "gold_dataset_508": {
+    "gold_with_asr_v1": {
       "path": "Data/gold_with_asr_v1.csv",
       "sha256": "5e7a27774bdf0a1e7bd7ca5bd746318579426e0d59fae6686105c097e5ae66a2",
       "size_bytes": 1644214
     },
-    "training_spans_300": {
-      "path": "Data/training_spans_300.csv",
-      "sha256": "b86a3ad1ae2ca9da6c5e3c932346c962f97b0c0281dba0e530c016527d1dd7cb",
-      "size_bytes": 27971
+    "gold_with_asr_v2_clean": {
+      "path": "Data/gold_with_asr_v2_clean.csv",
+      "sha256": "5c9b4d58341c9c93a8cb1743236d1a345f5b3317a3fa20e5e7ef0480ad45b217",
+      "size_bytes": 1634769
     },
-    "span_alignment_gold": {
-      "path": "Data/span_alignment_gold.csv",
-      "sha256": "26d03945cd522eb88f3726c4e01d94e432746f5ba3ecc889a547e046d32735e1",
-      "size_bytes": 9291
+    "dataset_cleaning_audit": {
+      "path": "Data/dataset_cleaning_audit.json",
+      "sha256": "61deb500bbc7800fa18f3db2078fad799632b17fd8572c8ecb7387725ed45a3d",
+      "size_bytes": 9278
     },
-    "test_30_detailed_eval": {
-      "path": "Data/models/test_30_detailed_eval.csv",
-      "sha256": "42d8b41d7034391857422fd8ebbfe789157199e672ccd1f0a0c66930da6d3cd6",
-      "size_bytes": 13918
+    "benchmark_200_anonymized": {
+      "path": "Data/benchmark_200_anonymized.csv",
+      "sha256": "e3d7cf91619c36b754021d7074fd3b9a20345c38857bf72906565b600feb830f",
+      "size_bytes": 74310
     },
-    "unseen_predictions_508": {
-      "path": "Data/benchmark_results/unseen_predictions_508.csv",
-      "sha256": "46334f53cabe134d360d62c118a39a7fd3e1360d0467b19c7bcfc443126a92ea",
-      "size_bytes": 212606
+    "benchmark_100_noterm_vn": {
+      "path": "Data/benchmark_100_noterm_vn.csv",
+      "sha256": "8acf5538955d1a07e79eb949a35d91ffad8a6e9bca98bc595d0026da5172ef19",
+      "size_bytes": 23388
     },
-    "terms_meta": {
-      "path": "Data/features_contrastive/terms_meta.json",
-      "sha256": "6980d5657f2de9feb9d7a4b96b0c786680ff53e5ef68ac4b557a159d058b8cfa",
-      "size_bytes": 1968
+    "iaa_qc_report": {
+      "path": "Data/annotator_assignments/iaa_qc_report.json",
+      "sha256": "22a1e0d401db3f304e00d654067e040802e3af7330aa91a79e839570d5aac59c",
+      "size_bytes": 979
     },
-    "term_text_embs": {
-      "path": "Data/features_contrastive/term_text_embs.npy",
-      "sha256": "f722e19c0c21144940cfd1af6dae00bfde6168827f0443b541b8003af098df64",
-      "size_bytes": 49280
+    "checkpoint_q3_e0_protoce": {
+      "path": "Data/models/contrastive_open_vocab/q3_e0_protoce.pt",
+      "sha256": "9c5afb0ea16e5c5fc47c8765ddfde8edb9cfc61f878010ebfb7eba4784315e84",
+      "size_bytes": 2903342
     },
-    "test_audio_embs": {
-      "path": "Data/features_contrastive/test_audio_embs.npy",
-      "sha256": "43870598ef2e97c1d209b5f0dc7cd81f26accffba5000bb7e1a1b3d0ec2842c4",
-      "size_bytes": 212096
+    "checkpoint_q3_e0_hardneg": {
+      "path": "Data/models/contrastive_open_vocab/q3_e0_hardneg.pt",
+      "sha256": "dd636832678de8a3147c5d237c8e655dfc2d741d18be05c8a7b89aa6757d7866",
+      "size_bytes": 2903342
     },
-    "test_targets": {
-      "path": "Data/features_contrastive/test_targets.npy",
-      "sha256": "f03cdc383ed3b860d84ca0da6e60b19839f86a83a9fa2e0eaa52a2bd70b3c541",
-      "size_bytes": 1232
+    "checkpoint_q3_cross_attn": {
+      "path": "Data/models/contrastive_open_vocab/q3_cross_attn.pt",
+      "sha256": "24d48323227dcb2044af23e7f64428f12457476872f02451728e9bb0ffe50bb5",
+      "size_bytes": 3958278
+    },
+    "result_q3_contrastive_unseen": {
+      "path": "Data/benchmark_results/q3_contrastive_unseen.json",
+      "sha256": "fb7733a488e37257cde02c6f849c45b9af6900cb7c70eec1e4a1a19e8cb05eb2",
+      "size_bytes": 44766
+    },
+    "result_q3_master_benchmark": {
+      "path": "Data/benchmark_results/q3_master_benchmark.json",
+      "sha256": "12930d6b47f033ba714698465382890a5d18510b5651913b9ed2613e1003a693",
+      "size_bytes": 44885
+    },
+    "result_paper_verified_metrics": {
+      "path": "Data/benchmark_results/paper_verified_metrics.json",
+      "sha256": "bb7ff5d64aaa5c594d266b7536d852d07976db069ac56dfd226afc2cd63fd3ce",
+      "size_bytes": 75496
+    },
+    "result_noterm_hallucination_eval": {
+      "path": "Data/benchmark_results/noterm_hallucination_eval.json",
+      "sha256": "2ec4c18ed260d81876ae07a3d5c9aa3cbdb37b61dc208cf762272b19659c6309",
+      "size_bytes": 4002
+    },
+    "result_latency_rtf_full_245": {
+      "path": "Data/benchmark_results/latency_rtf_full_245.csv",
+      "sha256": "767dab1658939bccf4b29b5806f45ea2cd087768b27d9cb69de9ec0ec0bf8f9d",
+      "size_bytes": 32959
+    },
+    "result_qualitative_error_analysis": {
+      "path": "Data/benchmark_results/qualitative_error_analysis.json",
+      "sha256": "b00e2a4327296c2268465bd9be07f07036534cf210f8f34cb8156f8167ca911b",
+      "size_bytes": 87375
+    },
+    "cache_acoustic_whisper_tiny": {
+      "path": "Data/benchmark_results/acoustic_cache_whisper_tiny.json",
+      "sha256": "7dcbeefe24e30c0a0b68c8d5f73795dcc3d8a60c342e72a1ca427d5c5c4c9cc3",
+      "size_bytes": 5221712
+    }
+  },
+  "paper_artifacts_integrity": {
+    "q3_journal_tex": {
+      "path": "Liem/LiemWhisper/paper/LiemWhisper_Q3_Journal.tex",
+      "sha256": "9e727bb5e8015c2aa80bc88db899a0ebeebe29da3d0292460af5fad6d999a1ee",
+      "size_bytes": 85455
+    },
+    "iciit2027_acm_tex": {
+      "path": "Liem/LiemWhisper/paper/LiemWhisper_ICIIT2027_ACM.tex",
+      "sha256": "5f1a34cf8b914e495f5ecd7214ba9255c66855e920e603e59fc31a1509386e84",
+      "size_bytes": 35914
+    },
+    "fu_hcm_src_ieee_tex": {
+      "path": "Liem/LiemWhisper/paper/LiemWhisper_FU_HCM_SRC_IEEE.tex",
+      "sha256": "0f50436ffdbddf1c13452728d2166da919efae2d32fb0a86336acafbaaebd4da",
+      "size_bytes": 25904
+    },
+    "root_main_tex": {
+      "path": "main.tex",
+      "sha256": "5f1a34cf8b914e495f5ecd7214ba9255c66855e920e603e59fc31a1509386e84",
+      "size_bytes": 35914
+    },
+    "bib_references": {
+      "path": "Liem/LiemWhisper/paper/Bib_references.bib",
+      "sha256": "bb209a2eecb5d3c43e62a075e6a7b86c9d82c9ded0842c1fac7068648f90b779",
+      "size_bytes": 25700
+    },
+    "fig_architecture_pdf": {
+      "path": "Liem/LiemWhisper/paper/Figures/fig_architecture.pdf",
+      "sha256": "8a780baa77a9b7492cec87d233e092de2c781a5d622c2fb5f5985064f6c53ee1",
+      "size_bytes": 98822
+    },
+    "fig_retrieval_recall_pdf": {
+      "path": "Liem/LiemWhisper/paper/Figures/fig_retrieval_recall.pdf",
+      "sha256": "e456e4fe4a27eb9fa2a9c542abfcdaef4dbc837bfd7f78a67e15a5b6e090ba1a",
+      "size_bytes": 88129
+    },
+    "fig_student_benchmark_pdf": {
+      "path": "Liem/LiemWhisper/paper/Figures/fig_student_benchmark.pdf",
+      "sha256": "8293f8fad3d72c58655e05d312041e9f6b48eda30b68f7ee8b051ed8d4c63d9c",
+      "size_bytes": 86346
+    },
+    "fig_phonetic_gating_pdf": {
+      "path": "Liem/LiemWhisper/paper/Figures/fig_phonetic_gating.pdf",
+      "sha256": "e2aa10e89b05618bd3ceadb1c3636c3a4a3a64cc8e79658a33b5ab85e52c83f5",
+      "size_bytes": 88427
+    },
+    "fig_hybrid_calibration_tradeoff_pdf": {
+      "path": "Liem/LiemWhisper/paper/Figures/fig_hybrid_calibration_tradeoff.pdf",
+      "sha256": "361f6ee09555229fd62bb8fa22d86c717167da1cdeb46f6234e3c24f2fe19d96",
+      "size_bytes": 84813
     }
   }
 }

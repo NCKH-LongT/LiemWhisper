@@ -137,12 +137,21 @@ def test_collection_flow(tmp_path, monkeypatch):
     # Export Manifest JSON
     manifest_json = client.get("/api/v1/admin/export/manifest.json", headers=key).json()
     assert len(manifest_json) == 2
-    assert manifest_json[0]["participant_code"] == "SV_TEST_01"
+    assert manifest_json[0]["speaker_id"].startswith("SPK_")
+    assert len(manifest_json[0]["speaker_id"]) == 14
+    assert manifest_json[0]["speaker_id"] == manifest_json[1]["speaker_id"]
+    assert "participant_code" not in manifest_json[0]
+    assert "participant_id" not in manifest_json[0]
+    assert "drive_file_id" not in manifest_json[0]
+    assert "SV_TEST_01" not in str(manifest_json)
 
     # Export Manifest CSV
     manifest_csv = client.get("/api/v1/admin/export/manifest.csv", headers=key)
     assert manifest_csv.status_code == 200
     assert "recording_id" in manifest_csv.text
+    assert "speaker_id" in manifest_csv.text
+    assert "participant_code" not in manifest_csv.text
+    assert "SV_TEST_01" not in manifest_csv.text
 
     # Export Archive ZIP
     zip_res = client.get("/api/v1/admin/export/archive.zip", headers=key)

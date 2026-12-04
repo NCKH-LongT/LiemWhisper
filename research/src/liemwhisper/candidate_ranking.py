@@ -24,6 +24,7 @@ import time
 import site
 import ctypes
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import List, Dict, Tuple, Any, Optional, Set
 import numpy as np
 import pandas as pd
@@ -59,10 +60,10 @@ except ImportError:
 # Import sibling modules
 try:
     from .evaluation import TextNormalizer, TerminologyOccurrence
-    from .baselines import TaxonomyManager
+    from .baselines import TaxonomyManager, ExactMatchingBaseline
 except (ImportError, ValueError):
     from evaluation import TextNormalizer, TerminologyOccurrence
-    from baselines import TaxonomyManager
+    from baselines import TaxonomyManager, ExactMatchingBaseline
 
 
 # ==============================================================================
@@ -78,16 +79,21 @@ VN_DIACRITICS_MAP = {
     'ỳ':'y','ý':'y','ỷ':'y','ỹ':'y','ỵ':'y','đ':'d'
 }
 
+@lru_cache(maxsize=65536)
 def remove_vn_accents(text: str) -> str:
     """Strip Vietnamese tonal diacritics to reveal underlying phoneme base."""
     if not text:
         return ""
     return ''.join(VN_DIACRITICS_MAP.get(c, c) for c in text.lower())
 
+@lru_cache(maxsize=65536)
 def phonetic_skeleton(word: str) -> str:
     """
     Rút trích khung xương âm vị (Phonetic Skeleton) tương thích giữa phát âm tiếng Việt và tiếng Anh.
     Chuẩn hóa các nhóm nguyên âm/nhị trùng âm mượn và các nhóm phụ âm tương đồng khi người Việt nói chêm tiếng Anh:
+    - Consonant digraphs handled before vowel uppercasing:
+      * qu -> kw (preserved as kw, avoiding i/u uppercasing and w->v rewrite)
+      * gi -> s (handled before i->I)
     - Vowels/Diphthongs:
       * ay, ai, ey, ei, ây -> E
       * ee, ea, ie, ia, i, y -> I
@@ -97,11 +103,11 @@ def phonetic_skeleton(word: str) -> str:
     - Consonants:
       * ph, f -> f
       * th -> t
-      * tr, ch -> c
+      * tr, ch -> C (distinct from [ckq] -> k)
       * ngh, ng -> n
       * kh -> k
       * gh, g -> g
-      * qu -> kw
+      * w -> v
       * x, z, j, d, s -> s (nhóm âm xát)
       * c, k, q -> k (nhóm âm vòm)
       * b, p -> b (nhóm âm môi)
@@ -111,6 +117,10 @@ def phonetic_skeleton(word: str) -> str:
     if not w:
         return ""
 
+    # Pre-vowel consonant digraphs that depend on lowercase i/u
+    w = re.sub(r'qu', 'kW', w)
+    w = re.sub(r'gi', 's', w)
+
     # Loanword vowel & diphthong harmonizations
     w = re.sub(r'ay|ai|ey|ei|ây', 'E', w)
     w = re.sub(r'ee|ea|ie|ia|i|y', 'I', w)
@@ -118,16 +128,15 @@ def phonetic_skeleton(word: str) -> str:
     w = re.sub(r'aw|ow|au|oa|o|ô|ơ', 'O', w)
     w = re.sub(r'a|ă|â', 'A', w)
 
-    # Consonant groups
+    # Consonant groups (tr|ch -> C stays distinct from [ckq] -> k; restore kW -> kw after w -> v)
     w = re.sub(r'ph', 'f', w)
     w = re.sub(r'th', 't', w)
-    w = re.sub(r'tr|ch', 'c', w)
+    w = re.sub(r'tr|ch', 'C', w)
     w = re.sub(r'ngh|ng', 'n', w)
     w = re.sub(r'kh', 'k', w)
     w = re.sub(r'gh|g', 'g', w)
-    w = re.sub(r'qu', 'kw', w)
-    w = re.sub(r'gi', 's', w)
     w = re.sub(r'w', 'v', w)
+    w = w.replace('W', 'w')
     w = re.sub(r'[xzjds]', 's', w)
     w = re.sub(r'[ckq]', 'k', w)
     w = re.sub(r'[bp]', 'b', w)
@@ -250,11 +259,85 @@ def sequence_similarity(seq1: str, seq2: str) -> float:
             dp[i][j] = min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost)
     return max(0.0, 1.0 - (dp[n][m] / max(n, m)))
 
+_VN_CODA_DROP_CHARS = frozenset({"t", "d", "s", "k", "p", "b"})
+_VN_VOWEL_CHARS = frozenset({"A", "E", "I", "O", "U", "a", "e", "i", "o", "u"})
+_VN_WEAK_GLIDE_CHARS = frozenset({"h"})
+_VN_CONFUSION_PAIRS = frozenset({
+    ("b", "f"), ("f", "b"),
+    ("v", "b"), ("b", "v"),
+    ("l", "r"), ("r", "l"),
+    ("s", "c"), ("c", "s"),
+    ("k", "g"), ("g", "k"),
+})
+
+
+@lru_cache(maxsize=65536)
+def weighted_phonetic_similarity(seq1: str, seq2: str) -> float:
+    """Weighted Levenshtein similarity grounded in Vietnamese-English phonological transfer.
+
+    Models systematic L1-L2 phenomena conservatively to avoid double-collapsing
+    with ``phonetic_skeleton``:
+    - Coda / word-final obstruent deletion discount (cost 0.55) when ``len(s) >= 4``
+    - Common consonant confusion pairs (cost 0.60)
+    - Vowel-to-vowel substitution leniency (cost 0.75)
+    - Weak glide 'h' insertion or deletion (cost 0.55)
+    """
+    if not seq1 or not seq2:
+        return 0.0
+    if seq1 == seq2:
+        return 1.0
+
+    n, m = len(seq1), len(seq2)
+    dp = [[0.0] * (m + 1) for _ in range(n + 1)]
+
+    def _del_cost(s: str, idx0: int) -> float:
+        ch = s[idx0].lower()
+        is_word_end = (idx0 == len(s) - 1) or (s[idx0 + 1] == " ")
+        if len(s) >= 4 and is_word_end and ch in _VN_CODA_DROP_CHARS:
+            return 0.55
+        if ch in _VN_WEAK_GLIDE_CHARS:
+            return 0.55
+        return 1.0
+
+    def _sub_cost(c1: str, c2: str) -> float:
+        l1, l2 = c1.lower(), c2.lower()
+        if l1 == l2:
+            return 0.0
+        if (l1, l2) in _VN_CONFUSION_PAIRS:
+            return 0.60
+        if c1 in _VN_VOWEL_CHARS and c2 in _VN_VOWEL_CHARS:
+            return 0.75
+        return 1.0
+
+    for i in range(1, n + 1):
+        dp[i][0] = dp[i - 1][0] + _del_cost(seq1, i - 1)
+    for j in range(1, m + 1):
+        dp[0][j] = dp[0][j - 1] + _del_cost(seq2, j - 1)
+
+    for i in range(1, n + 1):
+        c1 = seq1[i - 1]
+        d1 = _del_cost(seq1, i - 1)
+        row_curr = dp[i]
+        row_prev = dp[i - 1]
+        for j in range(1, m + 1):
+            c2 = seq2[j - 1]
+            d2 = _del_cost(seq2, j - 1)
+            sub_c = _sub_cost(c1, c2)
+            row_curr[j] = min(
+                row_prev[j] + d1,
+                row_curr[j - 1] + d2,
+                row_prev[j - 1] + sub_c,
+            )
+
+    dist = dp[n][m]
+    return max(0.0, 1.0 - (dist / max(n, m)))
+
+
 def token_alignment_similarity(span_words: List[str], term_words: List[str]) -> float:
     """
     Monge-Elkan style maximum token-level alignment similarity.
-    Enforces a strict minimum-word match guard to prevent partial corruptions
-    (e.g., preventing 'test lại' or 'tester gần' from matching 'Test Plan').
+    Combines unweighted edit similarity with Vietnamese-English weighted phonological
+    similarity while keeping a strict minimum-word match guard against false insertions.
     """
     span_skels = [phonetic_skeleton(w) for w in span_words if phonetic_skeleton(w)]
     term_skels = [phonetic_skeleton(w) for w in term_words if phonetic_skeleton(w)]
@@ -263,7 +346,19 @@ def token_alignment_similarity(span_words: List[str], term_words: List[str]) -> 
 
     scores = []
     for tw in term_skels:
-        best_s = max(sequence_similarity(tw, sw) for sw in span_skels)
+        best_s = 0.0
+        for sw in span_skels:
+            raw_s = sequence_similarity(tw, sw)
+            if raw_s >= 0.99:
+                best_s = 1.0
+                break
+            if raw_s >= 0.50 and max(len(tw), len(sw)) >= 4:
+                w_s = weighted_phonetic_similarity(tw, sw)
+                blended = 0.75 * raw_s + 0.25 * w_s
+            else:
+                blended = raw_s
+            if blended > best_s:
+                best_s = blended
         scores.append(best_s)
 
     # For multi-word terms, if any word in the term is weakly matched in the span, penalize heavily
@@ -608,11 +703,14 @@ VN_STOPWORDS = {
 }
 
 CATEGORY_ANCHORS: Dict[str, str] = {
-    "Testing Techniques": "kỹ thuật thiết kế kiểm thử hộp đen hộp trắng phân vùng tương đương giá trị biên bảng quyết định chuyển đổi trạng thái tổ hợp ca kiểm thử black-box white-box decision table state transition input parameter combination pairwise",
-    "Testing Levels and Types": "mức kiểm thử loại kiểm thử đơn vị tích hợp hệ thống chấp nhận nghiệm thu chức năng phi chức năng khói tỉnh táo xác nhận hồi quy tải áp lực hiệu năng bảo mật",
-    "Testware": "tài liệu sản phẩm kiểm thử kế hoạch bộ kiểm thử ca kiểm thử kịch bản quy trình báo cáo lỗi ma trận truy vết nhật ký tổng kết artifact documentation test case test plan bug report",
-    "Quality and Metrics": "chất lượng đo lường chỉ số thước đo nghiêm trọng ưu tiên độ bao phủ mã câu lệnh nhánh mật độ lỗi tỷ lệ thất bại metric measurement percentage severity priority coverage",
-    "Supporting Processes and Tools": "quy trình công cụ hỗ trợ vòng đời lỗi khiếm khuyết phân tích tĩnh tích hợp liên tục tự động hóa CI CD pipeline automation lifecycle defect lifecycle"
+    "Testing Techniques": "kỹ thuật thiết kế kiểm thử hộp đen hộp trắng phân vùng tương đương giá trị biên bảng quyết định chuyển đổi trạng thái tổ hợp ca kiểm thử black-box white-box decision table state transition input parameter combination pairwise boundary",
+    "Testing Levels and Types": "mức kiểm thử loại kiểm thử đơn vị tích hợp hệ thống chấp nhận nghiệm thu chức năng phi chức năng khói tỉnh táo xác nhận hồi quy tải áp lực hiệu năng bảo mật unit integration regression load stress security",
+    "Testware": "tài liệu sản phẩm kiểm thử kế hoạch bộ kiểm thử ca kiểm thử kịch bản quy trình báo cáo lỗi ma trận truy vết nhật ký tổng kết artifact documentation test case test plan bug report traceability matrix",
+    "Quality and Metrics": "chất lượng đo lường chỉ số thước đo nghiêm trọng ưu tiên độ bao phủ mã câu lệnh nhánh mật độ lỗi tỷ lệ thất bại metric measurement percentage severity priority coverage defect density latency",
+    "Supporting Processes and Tools": "quy trình công cụ hỗ trợ vòng đời lỗi khiếm khuyết phân tích tĩnh tích hợp liên tục tự động hóa CI CD pipeline automation lifecycle defect lifecycle deployment container monitoring",
+    "Software Architecture and Security": "kiến trúc hệ thống phân tán bảo mật xác thực phân quyền mạng đám mây chứng chỉ mã hóa khóa truy cập cổng giao tiếp cân bằng tải bộ nhớ đệm microservice API gateway authentication token encryption OAuth TLS schema migration",
+    "Machine Learning and Data Engineering": "học máy kỹ thuật dữ liệu mô hình huấn luyện suy luận trích xuất đặc trưng đường ống dữ liệu chuẩn hóa tối ưu hóa độ chính xác mất mát trôi dữ liệu machine learning pipeline training inference dataset drift quantization distillation",
+    "Audio and Speech Processing": "xử lý âm thanh giọng nói nhận dạng tiếng nói phổ tần số đặc trưng âm học nhiễu tín hiệu phân đoạn tiếng nói phát âm âm vị speech audio acoustic spectrogram MFCC phoneme VAD resampling diarization noise suppression",
 }
 
 class ContextualCompatibilityScorer:
@@ -637,13 +735,12 @@ class ContextualCompatibilityScorer:
         doc_tokens_dict = {}
         category_tokens_dict: Dict[str, List[str]] = {cat: [] for cat in self.taxonomy.categories.keys()}
         all_terms = self.taxonomy.canonical_terms
-        N = len(all_terms)
+        N = max(1, len(all_terms))
 
         for term in all_terms:
             cat = self.taxonomy.get_category(term)
-            cat_desc = self.taxonomy.categories.get(cat, "")
             defn = ISTQB_DEFINITIONS.get(term, "")
-            combined = f"{term} {cat} {cat_desc} {defn}"
+            combined = f"{term} {cat} {defn}"
             tokens = [
                 w for w in TextNormalizer.word_tokenize(TextNormalizer.normalize(combined))
                 if len(w) > 2 and w not in VN_STOPWORDS
@@ -657,12 +754,33 @@ class ContextualCompatibilityScorer:
             if cat in category_tokens_dict:
                 category_tokens_dict[cat].extend(tokens)
 
+        # Include bilingual category anchor tokens in IDF so non-ISTQB categories receive proper weights
+        anchor_cat_df = Counter()
+        anchor_tokens_by_cat: Dict[str, List[str]] = {}
+        for cat in self.taxonomy.categories.keys():
+            anchor_text = CATEGORY_ANCHORS.get(cat, "")
+            extra_tokens = [
+                w for w in TextNormalizer.word_tokenize(TextNormalizer.normalize(anchor_text))
+                if len(w) > 2 and w not in VN_STOPWORDS
+            ]
+            anchor_tokens_by_cat[cat] = extra_tokens
+            for w in set(extra_tokens):
+                anchor_cat_df[w] += 1
+
         # Smooth IDF: words appearing across majority (>60%) of glossary terms carry 0 weight
         for w, df in doc_freq.items():
             if df > N * 0.6:
                 self.term_idf[w] = 0.0
             else:
                 self.term_idf[w] = math.log((N - df + 0.5) / (df + 0.5) + 1.0)
+
+        n_cats = max(1, len(self.taxonomy.categories))
+        for w, cat_df in anchor_cat_df.items():
+            if w not in self.term_idf:
+                if n_cats > 2 and cat_df > n_cats * 0.6:
+                    self.term_idf[w] = 0.0
+                else:
+                    self.term_idf[w] = math.log((max(N, n_cats) - cat_df + 0.5) / (cat_df + 0.5) + 1.0)
 
         # Build normalized TF-IDF definition vectors for terms
         for term, counts in doc_tokens_dict.items():
@@ -676,11 +794,7 @@ class ContextualCompatibilityScorer:
 
         # Build normalized TF-IDF definition vectors for categories (Hierarchical Category Prior)
         for cat, cat_tokens in category_tokens_dict.items():
-            anchor_text = CATEGORY_ANCHORS.get(cat, "")
-            extra_tokens = [
-                w for w in TextNormalizer.word_tokenize(TextNormalizer.normalize(anchor_text))
-                if len(w) > 2 and w not in VN_STOPWORDS
-            ]
+            extra_tokens = anchor_tokens_by_cat.get(cat, [])
             all_cat_tokens = cat_tokens + extra_tokens
             cat_counts = Counter(all_cat_tokens)
             cat_vec = {}
@@ -768,6 +882,9 @@ class AcousticTeacherForcingScorer:
         self._audio_cache: Dict[str, Tuple[Any, int]] = {}  # audio_path -> (ct2_storage, num_frames)
         self._logprob_cache: Dict[Tuple[str, str], float] = {}  # (audio_path, text) -> logprob
         self._cache_dirty = False
+        self.cache_hits = 0
+        self.cache_misses = 0
+        self.batch_align_calls = 0
         
         # Determine persistent cache file
         if cache_file:
@@ -777,6 +894,26 @@ class AcousticTeacherForcingScorer:
             self.cache_file = os.path.abspath(os.path.join(base_dir, "..", "..", "..", "..", "Data", "benchmark_results", "acoustic_cache.json"))
             
         self.load_cache()
+
+    def reset_cache_stats(self) -> None:
+        """Reset runtime cache hit/miss counters."""
+        self.cache_hits = 0
+        self.cache_misses = 0
+        self.batch_align_calls = 0
+
+    def get_cache_stats(self) -> Dict[str, Any]:
+        """Return acoustic log-likelihood cache hit statistics."""
+        total = self.cache_hits + self.cache_misses
+        hit_rate = (self.cache_hits / total) if total > 0 else 0.0
+        return {
+            "cache_hits": self.cache_hits,
+            "cache_misses": self.cache_misses,
+            "total_queries": total,
+            "hit_rate": round(hit_rate, 6),
+            "batch_align_calls": self.batch_align_calls,
+            "cache_entries": len(self._logprob_cache),
+            "audio_cache_entries": len(self._audio_cache),
+        }
 
     def load_cache(self):
         if os.path.exists(self.cache_file):
@@ -842,42 +979,114 @@ class AcousticTeacherForcingScorer:
         self._audio_cache[audio_path] = (storage, num_frames)
         return storage, num_frames
 
+    def compute_sentence_logprobs_batch(self, texts: List[str], audio_path: str) -> List[float]:
+        """Compute length-normalized log-likelihoods for multiple hypotheses in one align() call."""
+        if not texts:
+            return []
+
+        results: List[float] = [0.0] * len(texts)
+        uncached: List[Tuple[int, str]] = []
+        for idx, text in enumerate(texts):
+            cache_key = (audio_path, text)
+            if cache_key in self._logprob_cache:
+                self.cache_hits += 1
+                results[idx] = self._logprob_cache[cache_key]
+            else:
+                self.cache_misses += 1
+                uncached.append((idx, text))
+
+        if not uncached:
+            return results
+
+        feats = self.prepare_audio_features(audio_path)
+        if feats is None:
+            return results
+
+        if self.tokenizer is None or self.start_sequence is None:
+            self.load_model()
+
+        storage, num_frames = feats
+
+        # Deduplicate uncached texts so identical hypotheses share one alignment entry
+        unique_uncached_texts: List[str] = []
+        seen_texts: Set[str] = set()
+        for _, text in uncached:
+            if text not in seen_texts:
+                seen_texts.add(text)
+                unique_uncached_texts.append(text)
+
+        computed: Dict[str, float] = {}
+        align_texts: List[str] = []
+        align_token_ids: List[List[int]] = []
+        for text in unique_uncached_texts:
+            try:
+                token_ids = self.tokenizer.encode(text, add_special_tokens=False).ids
+            except TypeError:
+                token_ids = self.tokenizer.encode(text).ids
+            if not token_ids:
+                computed[text] = -99.0
+            else:
+                align_texts.append(text)
+                align_token_ids.append(token_ids)
+
+        prev_cache_len = len(self._logprob_cache)
+        if align_token_ids:
+            try:
+                align_batch_size = 16
+                has_encode = hasattr(self.whisper_model.model, "encode")
+                enc_arr = None
+                if has_encode:
+                    import ctranslate2
+
+                    enc_arr = np.asarray(self.whisper_model.model.encode(storage))
+                    target_dtype = enc_arr.dtype if enc_arr.dtype in (np.float16, np.float32) else np.float32
+
+                for c_start in range(0, len(align_token_ids), align_batch_size):
+                    c_texts = align_texts[c_start : c_start + align_batch_size]
+                    c_ids = align_token_ids[c_start : c_start + align_batch_size]
+                    bsz = len(c_ids)
+                    if enc_arr is not None:
+                        batch_enc = np.ascontiguousarray(np.repeat(enc_arr, bsz, axis=0), dtype=target_dtype)
+                        batch_storage = ctranslate2.StorageView.from_array(batch_enc)
+                        batch_num_frames: Any = [num_frames] * bsz
+                    else:
+                        batch_storage = storage
+                        batch_num_frames = num_frames
+
+                    align_results = self.whisper_model.model.align(
+                        batch_storage,
+                        self.start_sequence,
+                        c_ids,
+                        num_frames=batch_num_frames,
+                    )
+                    self.batch_align_calls += 1
+                    for text, align_res in zip(c_texts, align_results):
+                        probs = getattr(align_res, "text_token_probs", None)
+                        if not probs:
+                            computed[text] = -99.0
+                        else:
+                            log_probs = [math.log(max(p, 1e-8)) for p in probs]
+                            val = sum(log_probs) / len(log_probs)
+                            computed[text] = val
+                            self._logprob_cache[(audio_path, text)] = val
+                            self._cache_dirty = True
+            except Exception:
+                for text in align_texts:
+                    computed.setdefault(text, -99.0)
+
+        for idx, text in uncached:
+            results[idx] = computed.get(text, -99.0)
+
+        if self._cache_dirty and (len(self._logprob_cache) // 20 > prev_cache_len // 20):
+            self.save_cache()
+
+        return results
+
     def compute_sentence_logprob(self, text: str, audio_path: str) -> float:
         """
         Computes length-normalized log-likelihood: sum(log p(w_i)) / N_tokens.
         """
-        cache_key = (audio_path, text)
-        if cache_key in self._logprob_cache:
-            return self._logprob_cache[cache_key]
-
-        feats = self.prepare_audio_features(audio_path)
-        if feats is None:
-            return 0.0
-
-        storage, num_frames = feats
-        token_ids = self.tokenizer.encode(text).ids
-        if not token_ids:
-            return -99.0
-
-        try:
-            results = self.whisper_model.model.align(
-                storage,
-                self.start_sequence,
-                [token_ids],
-                num_frames=num_frames
-            )
-            probs = results[0].text_token_probs
-            if not probs:
-                return -99.0
-            log_probs = [math.log(max(p, 1e-8)) for p in probs]
-            val = sum(log_probs) / len(log_probs)
-            self._logprob_cache[cache_key] = val
-            self._cache_dirty = True
-            if len(self._logprob_cache) % 20 == 0:
-                self.save_cache()
-            return val
-        except Exception as e:
-            return -99.0
+        return self.compute_sentence_logprobs_batch([text], audio_path)[0]
 
     def compute_acoustic_delta(self, orig_text: str, cand_text: str, audio_path: Optional[str]) -> float:
         """
@@ -887,8 +1096,7 @@ class AcousticTeacherForcingScorer:
             # Acoustic proxy when audio is missing
             return 0.0
 
-        ll_orig = self.compute_sentence_logprob(orig_text, audio_path)
-        ll_cand = self.compute_sentence_logprob(cand_text, audio_path)
+        ll_orig, ll_cand = self.compute_sentence_logprobs_batch([orig_text, cand_text], audio_path)
 
         if ll_orig <= -90.0 or ll_cand <= -90.0:
             return 0.0
@@ -915,6 +1123,91 @@ class CandidateSpan:
     decision_score: float = 0.0
     accepted: bool = False
     method: str = "none"
+    contrastive_sim: float = 0.0
+
+
+class PhoneticInvertedIndex:
+    """
+    Sub-linear character & phonetic-skeleton n-gram inverted index.
+    Pre-filters large technical vocabularies (250 to 50,000+ terms) down to
+    top candidate pools in O(|window_ngrams|) before fine-grained edit alignment.
+    """
+
+    def __init__(
+        self,
+        canonical_terms: List[str],
+        norm_terms: Dict[str, str],
+        term_skeletons: Dict[str, str],
+        term_g2p_skeletons: Dict[str, str],
+    ):
+        from collections import defaultdict
+
+        self.canonical_terms = list(canonical_terms)
+        self.vocab_size = len(self.canonical_terms)
+        self.postings: Dict[str, List[Tuple[str, int]]] = defaultdict(list)
+        self.short_terms: List[str] = []
+
+        for term in self.canonical_terms:
+            norm_compact = norm_terms[term].replace(" ", "")
+            if len(norm_compact) <= 4:
+                self.short_terms.append(term)
+
+            grams_weights: Dict[str, int] = {}
+            for src in (
+                norm_compact,
+                term_skeletons[term].replace(" ", ""),
+                term_g2p_skeletons[term].replace(" ", ""),
+            ):
+                if not src:
+                    continue
+                if len(src) >= 3:
+                    for idx in range(len(src) - 2):
+                        g = src[idx : idx + 3]
+                        grams_weights[g] = 3
+                elif len(src) == 2:
+                    grams_weights[src] = 1
+
+            for g, w in grams_weights.items():
+                self.postings[g].append((term, w))
+
+    @staticmethod
+    def _extract_query_grams(text_compact: str) -> Set[str]:
+        grams: Set[str] = set()
+        if not text_compact:
+            return grams
+        if len(text_compact) >= 3:
+            for idx in range(len(text_compact) - 2):
+                grams.add(text_compact[idx : idx + 3])
+        elif len(text_compact) == 2:
+            grams.add(text_compact)
+        return grams
+
+    def query(self, win_norm: str, win_skel: str, max_candidates: int = 32) -> List[str]:
+        if self.vocab_size <= 30:
+            return self.canonical_terms
+
+        from collections import defaultdict
+
+        win_compact = win_norm.replace(" ", "")
+        skel_compact = win_skel.replace(" ", "")
+        q_grams = self._extract_query_grams(win_compact) | self._extract_query_grams(skel_compact)
+
+        scores: Dict[str, int] = defaultdict(int)
+        for g in q_grams:
+            plist = self.postings.get(g)
+            if not plist:
+                continue
+            for term, weight in plist:
+                scores[term] += weight
+
+        ranked = [t for t, _ in sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:max_candidates]]
+        if len(win_compact) <= 6 and self.short_terms:
+            seen = set(ranked)
+            for st in self.short_terms:
+                if st not in seen:
+                    ranked.append(st)
+                    seen.add(st)
+        return ranked
 
 
 class CandidateGenerator:
@@ -928,11 +1221,17 @@ class CandidateGenerator:
         self,
         taxonomy: TaxonomyManager,
         min_retrieval_threshold: float = 0.45,
-        max_candidates_per_span: int = 3
+        max_candidates_per_span: int = 3,
+        use_inverted_index: bool = True,
+        index_max_candidates: int = 32,
+        enable_aliases: bool = True,
     ):
         self.taxonomy = taxonomy
         self.min_threshold = min_retrieval_threshold
         self.max_candidates = max_candidates_per_span
+        self.use_inverted_index = use_inverted_index
+        self.index_max_candidates = index_max_candidates
+        self.enable_aliases = enable_aliases
         self.canonical_terms = taxonomy.canonical_terms
         self.norm_terms = {t: TextNormalizer.normalize(t) for t in self.canonical_terms}
         self.term_words = {t: t.split() for t in self.canonical_terms}
@@ -946,6 +1245,37 @@ class CandidateGenerator:
             t: " ".join([phonetic_skeleton(w) for w in self.term_g2p[t].split() if w])
             for t in self.canonical_terms
         }
+        self.inverted_index = PhoneticInvertedIndex(
+            self.canonical_terms,
+            self.norm_terms,
+            self.term_skeletons,
+            self.term_g2p_skeletons,
+        ) if use_inverted_index else None
+        # O(1) hashed alias lookup by length
+        self._alias_lookup: Dict[int, Dict[str, List[str]]] = {}
+        self._alias_clean_lookup: Dict[int, Dict[str, List[str]]] = {}
+        if self.enable_aliases:
+            self._build_alias_lookup()
+
+    def _build_alias_lookup(self):
+        from collections import defaultdict
+        by_len: Dict[int, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))
+        clean_by_len: Dict[int, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))
+        for term, aliases in DOMAIN_PHONETIC_ALIASES.items():
+            if term not in self.norm_terms:
+                continue
+            for alias in aliases:
+                alias_norm = TextNormalizer.normalize(alias)
+                a_len = len(alias_norm.split())
+                if a_len == 0:
+                    continue
+                if term not in by_len[a_len][alias_norm]:
+                    by_len[a_len][alias_norm].append(term)
+                alias_clean = remove_vn_accents(alias_norm)
+                if term not in clean_by_len[a_len][alias_clean]:
+                    clean_by_len[a_len][alias_clean].append(term)
+        self._alias_lookup = {k: dict(v) for k, v in by_len.items()}
+        self._alias_clean_lookup = {k: dict(v) for k, v in clean_by_len.items()}
 
     def generate_candidates(self, transcript: str) -> List[Dict[str, Any]]:
         """
@@ -960,24 +1290,25 @@ class CandidateGenerator:
             return []
 
         word_skeletons = [phonetic_skeleton(w) for w in words]
-        clean_text = remove_vn_accents(transcript).lower()
-        text_lower = transcript.lower()
+        word_norms = [TextNormalizer.normalize(w) for w in words]
+        word_cleans = [remove_vn_accents(wn) for wn in word_norms]
 
         spans_found = []
 
-        # 1. Phonetic alias fast-pass
-        for term, aliases in DOMAIN_PHONETIC_ALIASES.items():
-            for alias in aliases:
-                alias_norm = TextNormalizer.normalize(alias)
-                alias_words = alias_norm.split()
-                a_len = len(alias_words)
-
-                for i in range(n_words - a_len + 1):
+        # 1. O(n_words) hashed Phonetic Alias fast-pass
+        for a_len, exact_map in self._alias_lookup.items():
+            if a_len > n_words:
+                continue
+            clean_map = self._alias_clean_lookup.get(a_len, {})
+            for i in range(n_words - a_len + 1):
+                win_norm = " ".join(word_norms[i:i + a_len])
+                matched_terms = exact_map.get(win_norm)
+                if matched_terms is None:
+                    win_clean = " ".join(word_cleans[i:i + a_len])
+                    matched_terms = clean_map.get(win_clean)
+                if matched_terms:
                     window_span = " ".join(words[i:i + a_len])
-                    win_norm = TextNormalizer.normalize(window_span)
-                    win_clean = remove_vn_accents(win_norm)
-
-                    if win_norm == alias_norm or win_clean == remove_vn_accents(alias_norm):
+                    for term in matched_terms:
                         spans_found.append({
                             "start": i,
                             "end": i + a_len,
@@ -995,13 +1326,19 @@ class CandidateGenerator:
             for i in range(n_words - w_len + 1):
                 window_words = words[i:i + w_len]
                 window_span = " ".join(window_words)
-                win_norm = TextNormalizer.normalize(window_span)
+                win_norm = " ".join(word_norms[i:i + w_len])
                 win_skel = " ".join(word_skeletons[i:i + w_len])
 
                 if len(win_norm) < 3:
                     continue
 
-                for canonical in self.canonical_terms:
+                candidate_pool = (
+                    self.inverted_index.query(win_norm, win_skel, max_candidates=self.index_max_candidates)
+                    if self.inverted_index is not None
+                    else self.canonical_terms
+                )
+
+                for canonical in candidate_pool:
                     norm_t = self.norm_terms[canonical]
                     term_len = len(self.term_words[canonical])
                     g2p_len = len(self.term_g2p_words[canonical])
@@ -1030,8 +1367,18 @@ class CandidateGenerator:
 
                     # Lexical & dual-track phonetic alignment (Raw skeleton vs Algorithmic G2P skeleton)
                     lex_s = sequence_similarity(win_norm, norm_t)
-                    seq_s_raw = sequence_similarity(win_skel, self.term_skeletons[canonical])
-                    seq_s_g2p = sequence_similarity(win_skel, self.term_g2p_skeletons[canonical])
+                    seq_s_raw_u = sequence_similarity(win_skel, self.term_skeletons[canonical])
+                    seq_s_g2p_u = sequence_similarity(win_skel, self.term_g2p_skeletons[canonical])
+                    t_skel_c = self.term_skeletons[canonical]
+                    t_g2p_c = self.term_g2p_skeletons[canonical]
+                    if seq_s_raw_u >= 0.50 and max(len(win_skel), len(t_skel_c)) >= 4:
+                        seq_s_raw = 0.75 * seq_s_raw_u + 0.25 * weighted_phonetic_similarity(win_skel, t_skel_c)
+                    else:
+                        seq_s_raw = seq_s_raw_u
+                    if seq_s_g2p_u >= 0.50 and max(len(win_skel), len(t_g2p_c)) >= 4:
+                        seq_s_g2p = 0.75 * seq_s_g2p_u + 0.25 * weighted_phonetic_similarity(win_skel, t_g2p_c)
+                    else:
+                        seq_s_g2p = seq_s_g2p_u
                     seq_s = max(seq_s_raw, seq_s_g2p)
 
                     tok_s_raw = token_alignment_similarity(window_words, self.term_words[canonical])
@@ -1073,6 +1420,7 @@ class EvidenceRanker:
     - Delta LL: Acoustic teacher-forced log-likelihood difference
     - f_ctx: Sentence context to term definition compatibility
     - f_margin: Margin over alternative candidate
+    - f_contrastive: Optional Stage-2 audio-text contrastive similarity
 
     Acceptance Decision: P(Accept) >= tau
     """
@@ -1085,17 +1433,23 @@ class EvidenceRanker:
         enable_acoustic: bool = True,
         enable_context: bool = True,
         enable_phonetic: bool = True,
-        enable_gate: bool = True
+        enable_gate: bool = True,
+        w_contrastive: float = 0.0,
     ):
         # Default regularized weights fitted to prioritize precision and prevent harmful corrections
-        self.weights = weights or {
-            "w_lex": 1.8,
-            "w_phon": 2.2,
-            "w_acoust": 1.5,
-            "w_ctx": 1.4,
-            "w_margin": 1.0,
-            "bias": -2.8
-        }
+        if weights is not None:
+            self.weights = dict(weights)
+            self.weights.setdefault("w_contrastive", float(w_contrastive))
+        else:
+            self.weights = {
+                "w_lex": 1.8,
+                "w_phon": 2.2,
+                "w_acoust": 1.5,
+                "w_ctx": 1.4,
+                "w_margin": 1.0,
+                "w_contrastive": float(w_contrastive),
+                "bias": -2.8,
+            }
         self.threshold = threshold
         self.threshold_single = threshold_single
         self.enable_acoustic = enable_acoustic
@@ -1111,7 +1465,8 @@ class EvidenceRanker:
         context_sim: float,
         margin: float,
         candidate_term: Optional[str] = None,
-        method: str = "none"
+        method: str = "none",
+        contrastive_sim: float = 0.0,
     ) -> Tuple[float, float]:
         """
         Returns: (linear_score, probability)
@@ -1124,6 +1479,7 @@ class EvidenceRanker:
         )
         f_ctx = context_sim if self.enable_context else 0.0
         f_margin = margin
+        w_contrastive = self.weights.get("w_contrastive", 0.0)
 
         score = (
             self.weights["w_lex"] * f_lex +
@@ -1131,6 +1487,7 @@ class EvidenceRanker:
             self.weights["w_acoust"] * f_acoust +
             self.weights["w_ctx"] * f_ctx +
             self.weights["w_margin"] * f_margin +
+            w_contrastive * contrastive_sim +
             self.weights["bias"]
         )
 
@@ -1153,19 +1510,22 @@ class EvidenceRanker:
         phonetic_sim: float,
         context_sim: float,
         margin: float,
-        candidate_term: Optional[str] = None
+        candidate_term: Optional[str] = None,
+        contrastive_sim: float = 0.0,
     ) -> float:
         """
         Computes theoretical maximum probability under assumption of optimal acoustic support (+3.0).
         Used for sub-millisecond fast acoustic confidence gating / pruning.
         """
         max_acoust = 3.0
+        w_contrastive = self.weights.get("w_contrastive", 0.0)
         score = (
             self.weights["w_lex"] * lexical_sim +
             self.weights["w_phon"] * (phonetic_sim if self.enable_phonetic else 0.0) +
             self.weights["w_acoust"] * (max_acoust if self.enable_acoustic else 0.0) +
             self.weights["w_ctx"] * (context_sim if self.enable_context else 0.0) +
             self.weights["w_margin"] * margin +
+            w_contrastive * contrastive_sim +
             self.weights["bias"]
         )
         return 1.0 / (1.0 + math.exp(-max(-15.0, min(15.0, score))))
@@ -1186,15 +1546,19 @@ class EvidenceRanker:
 
         try:
             from sklearn.linear_model import LogisticRegression
+            has_contrastive = any("contrastive_sim" in r for r in feature_records)
             X = []
             for r in feature_records:
-                X.append([
+                row = [
                     r["lexical_sim"],
                     r["phonetic_sim"],
                     max(-3.0, min(3.0, r.get("acoustic_delta", 0.0))),
                     r["context_sim"],
                     r["margin"]
-                ])
+                ]
+                if has_contrastive:
+                    row.append(r.get("contrastive_sim", 0.0))
+                X.append(row)
             X = np.array(X)
             y = np.array(target_labels)
 
@@ -1208,6 +1572,7 @@ class EvidenceRanker:
                 "w_acoust": float(coef[2]),
                 "w_ctx": float(coef[3]),
                 "w_margin": float(coef[4]),
+                "w_contrastive": float(coef[5]) if has_contrastive else self.weights.get("w_contrastive", 0.0),
                 "bias": float(clf.intercept_[0])
             }
             print(f"[EvidenceRanker] Fitted weights: {self.weights}")
@@ -1376,21 +1741,89 @@ class ProposedSystemP:
         enable_context: bool = True,
         enable_phonetic: bool = True,
         enable_gate: bool = True,
-        enable_consensus: bool = True
+        enable_consensus: bool = True,
+        enable_aliases: bool = True,
+        contrastive_retriever: Optional[Any] = None,
+        w_contrastive: Optional[float] = None,
+        top_k_rerank: int = 3,
     ):
         self.taxonomy = taxonomy
         self.acoustic_scorer = acoustic_scorer
+        self.contrastive_retriever = contrastive_retriever
+        self.top_k_rerank = max(1, int(top_k_rerank))
         self.context_scorer = ContextualCompatibilityScorer(taxonomy)
-        self.generator = CandidateGenerator(taxonomy, min_retrieval_threshold=generator_threshold)
+        self.generator = CandidateGenerator(
+            taxonomy,
+            min_retrieval_threshold=generator_threshold,
+            enable_aliases=enable_aliases,
+        )
         self.consensus_frontend = ConsensusFrontEnd(taxonomy) if enable_consensus else None
+        resolved_w_contrastive = (
+            float(w_contrastive)
+            if w_contrastive is not None
+            else (1.2 if contrastive_retriever is not None else 0.0)
+        )
         self.ranker = EvidenceRanker(
             threshold=acceptance_threshold,
             threshold_single=threshold_single,
             enable_acoustic=enable_acoustic,
             enable_context=enable_context,
             enable_phonetic=enable_phonetic,
-            enable_gate=enable_gate
+            enable_gate=enable_gate,
+            w_contrastive=resolved_w_contrastive,
         )
+
+    def _query_contrastive_scores(
+        self,
+        audio_path: Optional[str],
+        candidate_terms: List[str],
+    ) -> Dict[str, float]:
+        """Duck-typed Stage-2 audio->term similarity provider returning Dict[term, score]."""
+        ret = self.contrastive_retriever
+        if ret is None or not candidate_terms:
+            return {}
+
+        raw_result: Any = None
+        for method_name in ("score_terms", "retrieve_scores", "get_term_scores"):
+            fn = getattr(ret, method_name, None)
+            if callable(fn):
+                try:
+                    raw_result = fn(audio_path, candidate_terms)
+                except TypeError:
+                    raw_result = fn(audio_path)
+                break
+
+        if raw_result is None and callable(getattr(ret, "retrieve", None)) and audio_path is not None:
+            try:
+                retrieved = ret.retrieve(audio_path, k=max(len(candidate_terms), 5))
+                if isinstance(retrieved, list):
+                    raw_result = {
+                        str(item["term"]): float(item["similarity"])
+                        for item in retrieved
+                        if isinstance(item, dict) and "term" in item and "similarity" in item
+                    }
+            except Exception:
+                raw_result = None
+
+        if raw_result is None and callable(ret):
+            try:
+                raw_result = ret(audio_path, candidate_terms)
+            except TypeError:
+                raw_result = ret(audio_path)
+
+        if not isinstance(raw_result, dict):
+            return {}
+
+        normalized: Dict[str, float] = {}
+        for k, v in raw_result.items():
+            try:
+                val = float(v)
+            except (TypeError, ValueError):
+                continue
+            key_str = str(k)
+            normalized[key_str] = val
+            normalized[key_str.lower()] = val
+        return normalized
 
     def process_utterance(
         self,
@@ -1400,7 +1833,7 @@ class ProposedSystemP:
         return_timing: bool = False
     ) -> Dict[str, Any]:
         """
-        Executes Candidate Generation -> Consensus Fusion -> Acoustic/Context Scoring -> Decision Gate -> Category Mapping.
+        Executes Candidate Generation -> Consensus Fusion -> Acoustic/Context/Contrastive Reranking -> Decision Gate -> Category Mapping.
         """
         import time as _t
         t_start = _t.perf_counter()
@@ -1447,93 +1880,185 @@ class ProposedSystemP:
             raw_candidates.extend(consensus_hints)
         t_gen_ms = (_t.perf_counter() - t_g0) * 1000.0
 
-        # Group candidates by span (start, end)
+        # Group candidates by span (start, end) and deduplicate per candidate_term keeping best Stage-2 score
         spans_map: Dict[Tuple[int, int], List[Dict[str, Any]]] = {}
         for c in raw_candidates:
             key = (c["start"], c["end"])
-            if key not in spans_map:
-                spans_map[key] = []
-            spans_map[key].append(c)
+            spans_map.setdefault(key, []).append(c)
 
-        evaluated_spans: List[CandidateSpan] = []
+        span_top_k: List[Tuple[int, int, List[Dict[str, Any]]]] = []
+        all_top_k_terms: List[str] = []
+        seen_top_terms: Set[str] = set()
 
         for (start, end), cands in spans_map.items():
-            # Sort by hybrid score
-            cands.sort(key=lambda x: (0.4 * x["lexical_sim"] + 0.6 * x["phonetic_sim"]), reverse=True)
-            top_cand = cands[0]
-            second_score = (0.4 * cands[1]["lexical_sim"] + 0.6 * cands[1]["phonetic_sim"]) if len(cands) > 1 else 0.0
-            top_score = 0.4 * top_cand["lexical_sim"] + 0.6 * top_cand["phonetic_sim"]
-            margin = round(top_score - second_score, 4)
+            best_by_term: Dict[str, Dict[str, Any]] = {}
+            for c in cands:
+                t_name = c["candidate_term"]
+                h_val = 0.4 * c["lexical_sim"] + 0.6 * c["phonetic_sim"]
+                prev = best_by_term.get(t_name)
+                if prev is None or h_val > (0.4 * prev["lexical_sim"] + 0.6 * prev["phonetic_sim"]):
+                    best_by_term[t_name] = c
+            dedup_cands = sorted(
+                best_by_term.values(),
+                key=lambda x: (0.4 * x["lexical_sim"] + 0.6 * x["phonetic_sim"]),
+                reverse=True,
+            )
+            top_k_cands = dedup_cands[:self.top_k_rerank]
+            span_top_k.append((start, end, top_k_cands))
+            for c in top_k_cands:
+                if c["candidate_term"] not in seen_top_terms:
+                    seen_top_terms.add(c["candidate_term"])
+                    all_top_k_terms.append(c["candidate_term"])
 
-            term = top_cand["candidate_term"]
-            category = top_cand["category"]
-            span_text = top_cand["span_text"]
+        # Stage 2 -> Stage 3 Contrastive Retrieval Similarity (optional)
+        contrastive_scores = self._query_contrastive_scores(audio_path, all_top_k_terms)
 
-            # Sentence context: words outside span
+        # Prepare Stage 3 features for Top-K candidates per span
+        span_prepared: List[Tuple[int, int, List[Dict[str, Any]]]] = []
+        acoustic_batch_sentences: List[str] = []
+        seen_batch_sentences: Set[str] = set()
+
+        for start, end, top_k_cands in span_top_k:
+            h_scores = [0.4 * c["lexical_sim"] + 0.6 * c["phonetic_sim"] for c in top_k_cands]
             ctx_words = words[:start] + words[end:]
             ctx_text = " ".join(ctx_words)
-            t_c0 = _t.perf_counter()
-            ctx_sim = self.context_scorer.compute_context_compatibility(ctx_text, term)
-            t_ctx_ms += (_t.perf_counter() - t_c0) * 1000.0
 
-            # Candidate hypothesis sentence
-            cand_sentence_words = words[:start] + term.split() + words[end:]
-            cand_sentence = " ".join(cand_sentence_words)
+            prepared_cands: List[Dict[str, Any]] = []
+            for idx, cand in enumerate(top_k_cands):
+                term = cand["candidate_term"]
+                other_best_h = max((h_scores[j] for j in range(len(h_scores)) if j != idx), default=0.0)
+                margin_i = round(h_scores[idx] - other_best_h, 4)
 
-            # Stage 3: Fast Acoustic Confidence Gating & Teacher-Forcing Scorer
-            acoustic_delta = 0.0
-            if self.acoustic_scorer is not None and self.ranker.enable_acoustic:
-                max_prob = self.ranker.estimate_max_probability(
-                    lexical_sim=top_cand["lexical_sim"],
-                    phonetic_sim=top_cand["phonetic_sim"],
-                    context_sim=ctx_sim,
-                    margin=margin,
-                    candidate_term=term
-                )
-                req_threshold = self.ranker.threshold_single if (term and len(term.split()) == 1) else self.ranker.threshold
-                if max_prob >= req_threshold:
-                    t_a0 = _t.perf_counter()
-                    acoustic_delta = self.acoustic_scorer.compute_acoustic_delta(
-                        asr_transcript,
-                        cand_sentence,
-                        audio_path
+                t_c0 = _t.perf_counter()
+                ctx_sim = self.context_scorer.compute_context_compatibility(ctx_text, term)
+                t_ctx_ms += (_t.perf_counter() - t_c0) * 1000.0
+
+                c_sim = contrastive_scores.get(term, contrastive_scores.get(term.lower(), 0.0))
+                cand_sentence = " ".join(words[:start] + term.split() + words[end:])
+                is_exact = cand["lexical_sim"] >= 0.99 and cand["span_text"].lower() == term.lower()
+
+                needs_acoustic = False
+                if not is_exact and self.acoustic_scorer is not None and self.ranker.enable_acoustic:
+                    max_prob = self.ranker.estimate_max_probability(
+                        lexical_sim=cand["lexical_sim"],
+                        phonetic_sim=cand["phonetic_sim"],
+                        context_sim=ctx_sim,
+                        margin=margin_i,
+                        candidate_term=term,
+                        contrastive_sim=c_sim,
                     )
-                    t_acoust_ms += (_t.perf_counter() - t_a0) * 1000.0
+                    req_threshold = self.ranker.threshold_single if (term and len(term.split()) == 1) else self.ranker.threshold
+                    if max_prob >= req_threshold:
+                        needs_acoustic = True
+                        if cand_sentence not in seen_batch_sentences:
+                            seen_batch_sentences.add(cand_sentence)
+                            acoustic_batch_sentences.append(cand_sentence)
 
-            # Evidence scoring & decision gate
+                prepared_cands.append({
+                    "cand": cand,
+                    "rank_idx": idx,
+                    "margin": margin_i,
+                    "ctx_sim": ctx_sim,
+                    "contrastive_sim": c_sim,
+                    "cand_sentence": cand_sentence,
+                    "is_exact": is_exact,
+                    "needs_acoustic": needs_acoustic,
+                })
+            span_prepared.append((start, end, prepared_cands))
+
+        # Batched acoustic scoring when scorer supports compute_sentence_logprobs_batch
+        batched_acoustic_deltas: Dict[str, float] = {}
+        use_batch_acoustic = (
+            self.acoustic_scorer is not None
+            and self.ranker.enable_acoustic
+            and bool(acoustic_batch_sentences)
+            and bool(audio_path)
+            and os.path.exists(str(audio_path))
+            and hasattr(self.acoustic_scorer, "compute_sentence_logprobs_batch")
+        )
+        if use_batch_acoustic:
+            t_a0 = _t.perf_counter()
+            all_texts = [asr_transcript] + acoustic_batch_sentences
+            all_lls = self.acoustic_scorer.compute_sentence_logprobs_batch(all_texts, str(audio_path))
+            ll_orig = all_lls[0] if all_lls else -99.0
+            for sent, ll_cand in zip(acoustic_batch_sentences, all_lls[1:]):
+                if ll_orig <= -90.0 or ll_cand <= -90.0:
+                    batched_acoustic_deltas[sent] = 0.0
+                else:
+                    batched_acoustic_deltas[sent] = ll_cand - ll_orig
+            t_acoust_ms += (_t.perf_counter() - t_a0) * 1000.0
+
+        evaluated_spans: List[CandidateSpan] = []
+        for start, end, prepared_cands in span_prepared:
+            best_eval: Optional[Dict[str, Any]] = None
+            for item in prepared_cands:
+                cand = item["cand"]
+                term = cand["candidate_term"]
+
+                acoustic_delta = 0.0
+                if item["needs_acoustic"]:
+                    if use_batch_acoustic:
+                        acoustic_delta = batched_acoustic_deltas.get(item["cand_sentence"], 0.0)
+                    else:
+                        t_a0 = _t.perf_counter()
+                        acoustic_delta = self.acoustic_scorer.compute_acoustic_delta(
+                            asr_transcript,
+                            item["cand_sentence"],
+                            audio_path,
+                        )
+                        t_acoust_ms += (_t.perf_counter() - t_a0) * 1000.0
+
+                t_gt0 = _t.perf_counter()
+                score, prob = self.ranker.score_candidate(
+                    lexical_sim=cand["lexical_sim"],
+                    phonetic_sim=cand["phonetic_sim"],
+                    acoustic_delta=acoustic_delta,
+                    context_sim=item["ctx_sim"],
+                    margin=item["margin"],
+                    candidate_term=term,
+                    method=cand["method"],
+                    contrastive_sim=item["contrastive_sim"],
+                )
+                if item["is_exact"]:
+                    prob = 1.0
+                    score = 10.0
+                t_gate_ms += (_t.perf_counter() - t_gt0) * 1000.0
+
+                eval_entry = {
+                    "cand": cand,
+                    "rank_idx": item["rank_idx"],
+                    "margin": item["margin"],
+                    "ctx_sim": item["ctx_sim"],
+                    "contrastive_sim": item["contrastive_sim"],
+                    "acoustic_delta": acoustic_delta,
+                    "score": score,
+                    "prob": prob,
+                }
+                if best_eval is None or (eval_entry["score"], -eval_entry["rank_idx"]) > (best_eval["score"], -best_eval["rank_idx"]):
+                    best_eval = eval_entry
+
+            assert best_eval is not None
+            top_cand = best_eval["cand"]
+            term = top_cand["candidate_term"]
             t_gt0 = _t.perf_counter()
-            score, prob = self.ranker.score_candidate(
-                lexical_sim=top_cand["lexical_sim"],
-                phonetic_sim=top_cand["phonetic_sim"],
-                acoustic_delta=acoustic_delta,
-                context_sim=ctx_sim,
-                margin=margin,
-                candidate_term=term,
-                method=top_cand["method"]
-            )
-
-            # If exact match already in baseline, prob is automatically 1.0
-            if top_cand["lexical_sim"] >= 0.99 and top_cand["span_text"].lower() == term.lower():
-                prob = 1.0
-                score = 10.0
-
-            should_acc = self.ranker.should_accept(prob, candidate_term=term)
+            should_acc = self.ranker.should_accept(best_eval["prob"], candidate_term=term)
             t_gate_ms += (_t.perf_counter() - t_gt0) * 1000.0
 
             span_obj = CandidateSpan(
                 start_token=start,
                 end_token=end,
-                span_text=span_text,
+                span_text=top_cand["span_text"],
                 candidate_term=term,
-                category=category,
+                category=top_cand["category"],
                 lexical_sim=top_cand["lexical_sim"],
                 phonetic_sim=top_cand["phonetic_sim"],
-                context_sim=round(ctx_sim, 4),
-                acoustic_delta=round(acoustic_delta, 4),
-                margin=margin,
-                decision_score=round(prob, 4),
+                context_sim=round(best_eval["ctx_sim"], 4),
+                acoustic_delta=round(best_eval["acoustic_delta"], 4),
+                margin=best_eval["margin"],
+                decision_score=round(best_eval["prob"], 4),
                 accepted=should_acc,
-                method=top_cand["method"]
+                method=top_cand["method"],
+                contrastive_sim=round(best_eval["contrastive_sim"], 4),
             )
             evaluated_spans.append(span_obj)
 
@@ -1594,3 +2119,311 @@ class ProposedSystemP:
                 "t_post_ms": round(t_post_ms, 2)
             }
         return res
+
+
+class HybridB1SelectiveGate:
+    """
+    Hybrid Dual-Pass Gate combining B1 (Glossary-Prompted Whisper) with
+    LiemWhisper's cross-lingual phonetic/context/acoustic verification + System P recovery.
+
+    1. Detects canonical terms introduced by B1 that were absent in B0 (raw Whisper).
+    2. Verifies each B1-introduced term against B0 sliding phonetic windows, context
+       compatibility, and optional acoustic log-likelihood delta, vetoing ungrounded
+       prompt hallucinations back to B0 tokens.
+    3. Passes the gated transcript to ``ProposedSystemP`` to recover remaining
+       corrupted technical spans missed by B1.
+    """
+
+    def __init__(
+        self,
+        taxonomy: TaxonomyManager,
+        acoustic_scorer: Optional[AcousticTeacherForcingScorer] = None,
+        ranker: Optional[EvidenceRanker] = None,
+        phonetic_verify_threshold: float = 0.52,
+        enable_aliases: bool = True,
+        enable_acoustic: bool = True,
+    ):
+        self.taxonomy = taxonomy
+        self.acoustic_scorer = acoustic_scorer
+        self.phonetic_verify_threshold = phonetic_verify_threshold
+        self.enable_aliases = enable_aliases
+        self.enable_acoustic = enable_acoustic and (acoustic_scorer is not None)
+        self.exact_matcher = ExactMatchingBaseline(taxonomy)
+        self.context_scorer = ContextualCompatibilityScorer(taxonomy)
+        self.system_p = ProposedSystemP(
+            taxonomy=taxonomy,
+            acoustic_scorer=acoustic_scorer,
+            enable_acoustic=self.enable_acoustic,
+            enable_aliases=enable_aliases,
+        )
+        if ranker is not None:
+            self.system_p.ranker = ranker
+            self.system_p.ranker.enable_acoustic = self.enable_acoustic
+
+        self.norm_to_canonical: Dict[str, str] = {
+            TextNormalizer.normalize(t): t for t in taxonomy.canonical_terms
+        }
+        self.max_term_words: int = max(
+            (len(norm.split()) for norm in self.norm_to_canonical),
+            default=1,
+        )
+        self.term_words: Dict[str, List[str]] = {
+            t: TextNormalizer.word_tokenize(t) for t in taxonomy.canonical_terms
+        }
+        self.term_skeletons: Dict[str, str] = {
+            t: " ".join([phonetic_skeleton(w) for w in words])
+            for t, words in self.term_words.items()
+        }
+        self.term_g2p_words: Dict[str, List[str]] = {
+            t: english_word_to_vn_phonetic(TextNormalizer.normalize(t)).split()
+            for t in taxonomy.canonical_terms
+        }
+        self.term_g2p_skeletons: Dict[str, str] = {
+            t: " ".join([phonetic_skeleton(w) for w in words if w])
+            for t, words in self.term_g2p_words.items()
+        }
+        self._alias_norms: Dict[str, Set[str]] = {}
+        self._alias_cleans: Dict[str, Set[str]] = {}
+        if enable_aliases:
+            for term, aliases in DOMAIN_PHONETIC_ALIASES.items():
+                if term in self.norm_to_canonical.values() or term in taxonomy.term_to_category:
+                    norms = {TextNormalizer.normalize(a) for a in aliases if TextNormalizer.normalize(a)}
+                    self._alias_norms[term] = norms
+                    self._alias_cleans[term] = {remove_vn_accents(a) for a in norms}
+
+    def _find_term_spans(self, words: List[str]) -> List[Tuple[int, int, str]]:
+        """Greedy longest-first canonical term span matcher over tokenized words."""
+        n = len(words)
+        if n == 0:
+            return []
+        occupied = [False] * n
+        spans: List[Tuple[int, int, str]] = []
+        max_len = min(self.max_term_words, n)
+        for w_len in range(max_len, 0, -1):
+            for i in range(n - w_len + 1):
+                if any(occupied[i:i + w_len]):
+                    continue
+                phrase = " ".join(words[i:i + w_len])
+                canonical = self.norm_to_canonical.get(phrase)
+                if canonical is not None:
+                    for k in range(i, i + w_len):
+                        occupied[k] = True
+                    spans.append((i, i + w_len, canonical))
+        spans.sort(key=lambda item: item[0])
+        return spans
+
+    @staticmethod
+    def _map_b1_span_to_b0(
+        b1_start: int,
+        b1_end: int,
+        opcodes: List[Tuple[str, int, int, int, int]],
+        n_b0: int,
+        n_b1: int,
+    ) -> Tuple[int, int]:
+        """Maps a word span [b1_start, b1_end) onto its corresponding B0 word span."""
+        b0_starts: List[int] = []
+        b0_ends: List[int] = []
+        for _tag, i1, i2, j1, j2 in opcodes:
+            if j2 < b1_start or j1 > b1_end:
+                continue
+            ov_start = max(b1_start, j1)
+            ov_end = min(b1_end, j2)
+            if ov_start < ov_end or (j1 == j2 and b1_start <= j1 <= b1_end):
+                span_b1_len = max(1, j2 - j1)
+                span_b0_len = i2 - i1
+                if j1 >= b1_start and j2 <= b1_end:
+                    b0_starts.append(i1)
+                    b0_ends.append(i2)
+                else:
+                    rel_s = (ov_start - j1) / span_b1_len
+                    rel_e = (ov_end - j1) / span_b1_len
+                    b0_starts.append(i1 + int(round(rel_s * span_b0_len)))
+                    b0_ends.append(i1 + int(round(rel_e * span_b0_len)))
+        if b0_starts and b0_ends:
+            lo = max(0, min(b0_starts))
+            hi = max(lo, min(n_b0, max(b0_ends)))
+            return lo, hi
+        est_s = max(0, min(n_b0, round(b1_start * n_b0 / max(1, n_b1))))
+        est_e = max(est_s, min(n_b0, round(b1_end * n_b0 / max(1, n_b1))))
+        return est_s, est_e
+
+    def _compute_b0_phonetic_grounding(
+        self,
+        canonical: str,
+        b0_words: List[str],
+        b0_skeletons: List[str],
+        center_pos: int,
+        aligned_span: Tuple[int, int],
+    ) -> float:
+        """Measures best phonetic/alias grounding of a B1-introduced term in B0."""
+        if not b0_words:
+            return 0.0
+        n_b0 = len(b0_words)
+        t_words = self.term_words[canonical]
+        t_len = len(t_words)
+        t_skel = self.term_skeletons[canonical]
+        t_g2p_words = self.term_g2p_words[canonical]
+        t_g2p_skel = self.term_g2p_skeletons[canonical]
+        alias_norms = self._alias_norms.get(canonical, set())
+        alias_cleans = self._alias_cleans.get(canonical, set())
+
+        min_w = max(1, t_len - 1)
+        max_w = min(n_b0, max(t_len + 1, len(t_g2p_words) + 1))
+        lo_bound = max(0, min(center_pos, aligned_span[0]) - 15)
+        hi_bound = min(n_b0, max(center_pos, aligned_span[1]) + 15)
+
+        best_phon = 0.0
+        candidate_windows: List[Tuple[int, int]] = []
+        a0, a1 = aligned_span
+        if 0 <= a0 < a1 <= n_b0:
+            candidate_windows.append((a0, a1))
+        for w_len in range(min_w, max_w + 1):
+            for j in range(lo_bound, max(lo_bound, hi_bound - w_len + 1)):
+                candidate_windows.append((j, j + w_len))
+
+        seen_win: Set[Tuple[int, int]] = set()
+        for j0, j1 in candidate_windows:
+            if (j0, j1) in seen_win:
+                continue
+            seen_win.add((j0, j1))
+            win_words = b0_words[j0:j1]
+            win_norm = " ".join(win_words)
+            if self.enable_aliases and (
+                win_norm in alias_norms or remove_vn_accents(win_norm) in alias_cleans
+            ):
+                return 0.95
+
+            win_skel = " ".join(b0_skeletons[j0:j1])
+            seq_s = max(
+                sequence_similarity(win_skel, t_skel),
+                sequence_similarity(win_skel, t_g2p_skel),
+            )
+            tok_s = max(
+                token_alignment_similarity(win_words, t_words),
+                token_alignment_similarity(win_words, t_g2p_words),
+            )
+            phon_s = (0.35 * seq_s + 0.65 * tok_s) if tok_s > 0.0 else (seq_s * 0.92)
+            if phon_s > best_phon:
+                best_phon = phon_s
+        return best_phon
+
+    def verify_and_refine(
+        self,
+        b0_transcript: str,
+        b1_transcript: str,
+        audio_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Gating step over B1 followed by residual recovery via ProposedSystemP."""
+        import difflib
+        from collections import Counter
+
+        b0_str = "" if (not b0_transcript or pd.isna(b0_transcript)) else str(b0_transcript)
+        b1_str = "" if (not b1_transcript or pd.isna(b1_transcript)) else str(b1_transcript)
+
+        if not b1_str.strip():
+            p_res = self.system_p.process_utterance(b0_str, audio_path=audio_path)
+            return {
+                "b0_transcript": b0_str,
+                "b1_transcript": b1_str,
+                "gated_b1_transcript": b0_str,
+                "revised_transcript": p_res["revised_transcript"],
+                "predicted_terms": p_res["predicted_terms"],
+                "vetoed_b1_terms": [],
+                "verified_b1_terms": [],
+                "accepted_changes": p_res["accepted_changes"],
+                "all_evaluated_spans": p_res["all_evaluated_spans"],
+            }
+
+        b0_words = TextNormalizer.word_tokenize(b0_str)
+        b1_words = TextNormalizer.word_tokenize(b1_str)
+        b0_skeletons = [phonetic_skeleton(w) for w in b0_words]
+
+        b0_counts = Counter(t.term for t in self.exact_matcher.extract_terms(b0_str))
+        b1_spans = self._find_term_spans(b1_words)
+
+        sm = difflib.SequenceMatcher(None, b0_words, b1_words)
+        opcodes = sm.get_opcodes()
+
+        verified_b1_terms: List[Dict[str, Any]] = []
+        vetoed_b1_terms: List[Dict[str, Any]] = []
+        replacements: List[Tuple[int, int, List[str]]] = []
+
+        for b1_start, b1_end, canonical in b1_spans:
+            key = TextNormalizer.normalize(canonical)
+            if b0_counts.get(key, 0) > 0:
+                b0_counts[key] -= 1
+                replacements.append((b1_start, b1_end, canonical.split()))
+                continue
+
+            aligned_i1, aligned_i2 = self._map_b1_span_to_b0(
+                b1_start, b1_end, opcodes, len(b0_words), len(b1_words)
+            )
+            center_pos = round(b1_start * len(b0_words) / max(1, len(b1_words)))
+            b0_phon = self._compute_b0_phonetic_grounding(
+                canonical=canonical,
+                b0_words=b0_words,
+                b0_skeletons=b0_skeletons,
+                center_pos=center_pos,
+                aligned_span=(aligned_i1, aligned_i2),
+            )
+            ctx_sim = self.context_scorer.compute_context_compatibility(b1_str, canonical)
+
+            acoustic_delta = 0.0
+            if self.enable_acoustic and self.acoustic_scorer is not None and audio_path:
+                b0_sub = b0_words[aligned_i1:aligned_i2]
+                orig_alt_words = b1_words[:b1_start] + b0_sub + b1_words[b1_end:]
+                cand_norm_words = b1_words[:b1_start] + canonical.split() + b1_words[b1_end:]
+                acoustic_delta = self.acoustic_scorer.compute_acoustic_delta(
+                    " ".join(orig_alt_words),
+                    " ".join(cand_norm_words),
+                    audio_path,
+                )
+
+            vetoed = (
+                (b0_phon < self.phonetic_verify_threshold and ctx_sim < 0.28)
+                or (b0_phon < 0.42)
+                or (acoustic_delta < -0.25)
+            )
+
+            info = {
+                "term": canonical,
+                "b1_span": " ".join(b1_words[b1_start:b1_end]),
+                "b0_aligned_span": " ".join(b0_words[aligned_i1:aligned_i2]),
+                "b0_phonetic_sim": round(b0_phon, 4),
+                "context_sim": round(ctx_sim, 4),
+                "acoustic_delta": round(acoustic_delta, 4),
+            }
+            if vetoed:
+                vetoed_b1_terms.append(info)
+                replacements.append((b1_start, b1_end, b0_words[aligned_i1:aligned_i2]))
+            else:
+                verified_b1_terms.append(info)
+                replacements.append((b1_start, b1_end, canonical.split()))
+
+        # Rebuild gated B1 transcript cleanly
+        gated_tokens: List[str] = []
+        cursor = 0
+        for s_idx, e_idx, repl_words in sorted(replacements, key=lambda x: x[0]):
+            while cursor < s_idx:
+                gated_tokens.append(b1_words[cursor])
+                cursor += 1
+            gated_tokens.extend(repl_words)
+            cursor = e_idx
+        while cursor < len(b1_words):
+            gated_tokens.append(b1_words[cursor])
+            cursor += 1
+
+        gated_b1_transcript = " ".join(gated_tokens)
+        p_res = self.system_p.process_utterance(gated_b1_transcript, audio_path=audio_path)
+
+        return {
+            "b0_transcript": b0_str,
+            "b1_transcript": b1_str,
+            "gated_b1_transcript": gated_b1_transcript,
+            "revised_transcript": p_res["revised_transcript"],
+            "predicted_terms": p_res["predicted_terms"],
+            "vetoed_b1_terms": vetoed_b1_terms,
+            "verified_b1_terms": verified_b1_terms,
+            "accepted_changes": p_res["accepted_changes"],
+            "all_evaluated_spans": p_res["all_evaluated_spans"],
+        }

@@ -27,6 +27,10 @@ if current_dir not in sys.path:
     sys.path.insert(0, current_dir)
 
 from baselines import TaxonomyManager, TextNormalizer
+try:
+    from .active_learning import ActiveLearningQueue
+except (ImportError, ValueError):
+    from active_learning import ActiveLearningQueue
 
 # Discover base paths
 base_dir = current_dir
@@ -42,9 +46,12 @@ WAV_DIR = os.path.join(DATA_DIR, "wav_16k")
 ASSIGN_DIR = os.path.join(DATA_DIR, "annotator_assignments")
 FILE_A = os.path.join(ASSIGN_DIR, "annotation_batch_annotator_A.csv")
 FILE_B = os.path.join(ASSIGN_DIR, "annotation_batch_annotator_B.csv")
+ACTIVE_LEARNING_DB = os.getenv("LIEM_ACTIVE_LEARNING_DB", os.path.join(DATA_DIR, "liem_active_learning.db"))
+ACTIVE_LEARNING_JSONL = os.getenv("LIEM_ACTIVE_LEARNING_JSONL", os.path.join(DATA_DIR, "verified_active_learning_samples.jsonl"))
 
 # Initialize Taxonomy
 taxonomy = TaxonomyManager(TAXONOMY_PATH)
+active_learning_queue = ActiveLearningQueue(ACTIVE_LEARNING_DB, ACTIVE_LEARNING_JSONL)
 
 app = FastAPI(title="LiemWhisper Web Annotation Studio", version="1.0.0")
 
@@ -248,6 +255,39 @@ def save_annotation(payload: SaveAnnotationRequest):
         "saved_recording_id": payload.recording_id,
         "next_recording_id": next_rec_id
     }
+
+
+class ResolveActiveLearningRequest(BaseModel):
+    item_id: str
+    action: str
+    final_term: Optional[str] = None
+    notes: Optional[str] = ""
+
+
+@app.get("/api/active_learning/queue")
+def get_active_learning_queue(status: str = "pending", limit: int = 50):
+    """Returns uncertain LiemWhisper candidate spans prioritized near the decision boundary."""
+    return {
+        "status": status,
+        "items": active_learning_queue.get_review_queue(status=status, limit=limit),
+    }
+
+
+@app.post("/api/active_learning/resolve")
+def resolve_active_learning_item(payload: ResolveActiveLearningRequest):
+    """Approves, rejects, or edits an uncertain prediction and appends verified JSONL data."""
+    try:
+        updated = active_learning_queue.resolve_item(
+            item_id=payload.item_id,
+            action=payload.action,
+            final_term=payload.final_term,
+            notes=payload.notes or "",
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "success", "item": updated}
 
 
 # ==============================================================================
